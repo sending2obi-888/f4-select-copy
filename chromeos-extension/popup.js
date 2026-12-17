@@ -1,4 +1,5 @@
 const enabledToggle = document.getElementById('enabledToggle');
+const forceNativeToggle = document.getElementById('forceNativeToggle');
 const delayRange = document.getElementById('delayRange');
 const delayLabel = document.getElementById('delayLabel');
 const statusPill = document.getElementById('statusPill');
@@ -7,6 +8,7 @@ const runCountEl = document.getElementById('runCount');
 const lastRunText = document.getElementById('lastRunText');
 const triggerKeycap = document.getElementById('triggerKeycap');
 const pipeTrigger = document.getElementById('pipeTrigger');
+const reinjectBtn = document.getElementById('reinjectBtn');
 const openDashboardBtn = document.getElementById('openDashboardBtn');
 
 function formatTrigger(settings) {
@@ -21,6 +23,7 @@ function formatTrigger(settings) {
 function renderState(state) {
   const { settings, stats } = state;
   enabledToggle.checked = Boolean(settings.enabled);
+  forceNativeToggle.checked = Boolean(settings.forceNativeKeystrokes);
   delayRange.value = Number(settings.stepDelayMs ?? 40);
   delayLabel.textContent = `${delayRange.value}ms`;
 
@@ -38,9 +41,10 @@ function renderState(state) {
 
   if (settings.enabled) {
     statusPill.className = 'status-pill ok';
-    statusPill.textContent = 'Any Keyboard Active';
-    statusHelp.textContent =
-      'Works automatically regardless of which keyboard layout is active—no keyboard selection needed.';
+    statusPill.textContent = settings.forceNativeKeystrokes ? 'Native Keystrokes' : 'Active — All Apps';
+    statusHelp.textContent = settings.forceNativeKeystrokes
+      ? 'Dispatches native browser Ctrl+A then Ctrl+C directly into every app, iframe, and Citrix/CRM window.'
+      : 'Covers Chrome, PWAs (CDK CRM), dynamic iframes, Shadow DOM, and Citrix/Canvas—with any active keyboard.';
   } else {
     statusPill.className = 'status-pill warn';
     statusPill.textContent = 'Paused';
@@ -63,6 +67,13 @@ enabledToggle.addEventListener('change', () => {
   );
 });
 
+forceNativeToggle.addEventListener('change', () => {
+  chrome.runtime.sendMessage(
+    { type: 'UPDATE_SETTINGS', settings: { forceNativeKeystrokes: forceNativeToggle.checked } },
+    () => refresh()
+  );
+});
+
 delayRange.addEventListener('input', () => {
   delayLabel.textContent = `${delayRange.value}ms`;
 });
@@ -72,6 +83,17 @@ delayRange.addEventListener('change', () => {
     { type: 'UPDATE_SETTINGS', settings: { stepDelayMs: Number(delayRange.value) } },
     () => refresh()
   );
+});
+
+reinjectBtn.addEventListener('click', () => {
+  const prev = reinjectBtn.textContent;
+  reinjectBtn.textContent = 'Syncing open app windows…';
+  chrome.runtime.sendMessage({ type: 'REINJECT_ALL' }, () => {
+    reinjectBtn.textContent = 'Synced All Open Apps!';
+    setTimeout(() => {
+      reinjectBtn.textContent = prev;
+    }, 1500);
+  });
 });
 
 openDashboardBtn.addEventListener('click', () => {

@@ -1,10 +1,9 @@
 /**
- * F4 Select All & Copy — Keyboard-Independent Background Service Worker (Manifest V3)
+ * F4 Select All & Copy — All-Apps Background Service Worker (v1.2.0)
  *
- * Works immediately regardless of which keyboard layout / input method is active on
- * the Lenovo Chromebook (no custom keyboard selection needed). Automatically injects
- * `content_script.js` into already-open tabs upon install or startup so existing windows
- * respond to F4 right away without reloading.
+ * Works across ALL Chrome tabs, standalone ChromeOS Web Apps / PWAs (including CDK CRM),
+ * popup windows, nested/sandboxed iframes, closed Shadow DOM, and Canvas/Citrix apps—
+ * regardless of which keyboard layout is active.
  */
 
 const DEFAULT_SETTINGS = Object.freeze({
@@ -16,16 +15,24 @@ const DEFAULT_SETTINGS = Object.freeze({
   requireShift: false,
   stepDelayMs: 40,
   badgeFeedback: true,
-  allowInPasswordFields: false
+  allowInPasswordFields: false,
+  forceNativeKeystrokes: false
 });
 
 const DEFAULT_STATS = Object.freeze({
   runCount: 0,
-  lastTriggeredAt: null
+  lastTriggeredAt: null,
+  lastEngine: null
 });
 
 let settings = { ...DEFAULT_SETTINGS };
 let stats = { ...DEFAULT_STATS };
+let creatingOffscreenPromise = null;
+const activeDebuggerTabs = new Set();
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, Math.max(0, ms)));
+}
 
 async function loadState() {
   try {
@@ -56,32 +63,64 @@ chrome.storage.onChanged.addListener((changes, area) => {
   }
 });
 
-async function injectIntoExistingTabs() {
-  if (!chrome.tabs?.query || !chrome.scripting?.executeScript) return;
+function isInjectableUrl(url) {
+  if (!url) return false;
+  if (/^(chrome|chrome-extension|chrome-untrusted|devtools|edge|view-source):/i.test(url)) {
+    return false;
+  }
+  if (url.startsWith('https://chromewebstore.google.com') || url.startsWith('https://chrome.google.com/webstore')) {
+    return false;
+  }
+  return true;
+}
+
+async function injectIntoTab(tabId, frameIds = null) {
+  if (!tabId || !chrome.scripting?.executeScript) return;
+  const target = frameIds ? { tabId, frameIds } : { tabId, allFrames: true };
+
   try {
+    await chrome.scripting.executeScript({
+      target,
+      files: ['page_hook.js'],
+      world: 'MAIN'
+    });
+  } catch (_) {
+    // Ignore restricted frames
+  }
+
+  try {
+    await chrome.scripting.executeScript({
+      target,
+      files: ['content_script.js']
+    });
+  } catch (_) {
+    // Ignore restricted frames
+  }
+}
+
+async function injectIntoAllOpenWindows() {
+  if (!chrome.tabs?.query) return;
+  try {
+    // Queries all open browser tabs AND standalone ChromeOS App / PWA / Popup windows
     const tabs = await chrome.tabs.query({});
     for (const tab of tabs) {
-      if (!tab.id || !tab.url) continue;
-      if (!/^(https?|file):/i.test(tab.url)) continue;
-      try {
-        await chrome.scripting.executeScript({
-          target: { tabId: tab.id, allFrames: true },
-          files: ['content_script.js']
-        });
-      } catch (_) {
-        // Ignore restricted chrome:// or webstore tabs
+      if (tab.id && (!tab.url || isInjectableUrl(tab.url))) {
+        await injectIntoTab(tab.id);
       }
     }
   } catch (_) {
-    // Ignore tab query errors
+    // Ignore
   }
 }
+
+// Inject immediately whenever service worker wakes up so already-open apps like CDK CRM work right away
+void injectIntoAllOpenWindows();
 
 chrome.runtime.onInstalled.addListener(async (details) => {
   await initPromise;
   await chrome.storage.local.set({ settings, stats });
   updateActionBadge();
-  await injectIntoExistingTabs();
+  await injectIntoAllOpenWindows();
   if (details.reason === 'install') {
     chrome.tabs.create({ url: chrome.runtime.getURL('dashboard.html?welcome=1') });
   }
@@ -90,7 +129,30 @@ chrome.runtime.onInstalled.addListener(async (details) => {
 chrome.runtime.onStartup?.addListener(async () => {
   await initPromise;
   updateActionBadge();
-  await injectIntoExistingTabs();
+  await injectIntoAllOpenWindows();
+});
+
+// Ensure standalone PWA / App windows (e.g. CDK CRM) are always injected on focus or tab switch
+chrome.tabs?.onActivated?.addListener(({ tabId }) => {
+  void injectIntoTab(tabId);
+});
+
+chrome.windows?.onFocusChanged?.addListener(async (windowId) => {
+  if (!windowId || windowId === chrome.windows.WINDOW_ID_NONE) return;
+  try {
+    const tabs = await chrome.tabs.query({ windowId });
+    for (const tab of tabs) {
+      if (tab.id && (!tab.url || isInjectableUrl(tab.url))) {
+        void injectIntoTab(tab.id);
+      }
+    }
+  } catch (_) {}
+});
+
+chrome.webNavigation?.onDOMContentLoaded?.addListener((details) => {
+  if (details.tabId && isInjectableUrl(details.url)) {
+    void injectIntoTab(details.tabId, [details.frameId]);
+  }
 });
 
 function updateActionBadge(temporaryText = null) {
@@ -116,11 +178,12 @@ function flashCopiedBadge() {
   }, 950);
 }
 
-async function recordExecution() {
+async function recordExecution(engineName) {
   stats = {
     ...stats,
     runCount: (stats.runCount || 0) + 1,
-    lastTriggeredAt: Date.now()
+    lastTriggeredAt: Date.now(),
+    lastEngine: engineName
   };
   flashCopiedBadge();
   try {
@@ -130,7 +193,197 @@ async function recordExecution() {
   }
 }
 
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+async function ensureOffscreenDocument() {
+  if (!chrome.offscreen) return false;
+  const offscreenUrl = chrome.runtime.getURL('offscreen.html');
+
+  if (chrome.runtime.getContexts) {
+    const existing = await chrome.runtime.getContexts({
+      contextTypes: ['OFFSCREEN_DOCUMENT'],
+      documentUrls: [offscreenUrl]
+    });
+    if (existing.length > 0) return true;
+  }
+
+  if (creatingOffscreenPromise) {
+    await creatingOffscreenPromise;
+    return true;
+  }
+
+  creatingOffscreenPromise = chrome.offscreen
+    .createDocument({
+      url: 'offscreen.html',
+      reasons: ['CLIPBOARD'],
+      justification: 'Write selected text from F4 macro to clipboard across sandboxed CRM iframes.'
+    })
+    .catch((err) => {
+      if (!String(err?.message || '').includes('Only a single offscreen')) {
+        throw err;
+      }
+    })
+    .finally(() => {
+      creatingOffscreenPromise = null;
+    });
+
+  await creatingOffscreenPromise;
+  return true;
+}
+
+async function writeClipboardViaOffscreen(text) {
+  try {
+    const ready = await ensureOffscreenDocument();
+    if (!ready) return false;
+    const resp = await chrome.runtime.sendMessage({
+      type: 'OFFSCREEN_WRITE_CLIPBOARD',
+      text
+    });
+    return Boolean(resp?.ok);
+  } catch (err) {
+    console.warn('[F4 Macro] Offscreen clipboard write failed:', err);
+    return false;
+  }
+}
+
+function sendCdpCommand(target, method, params) {
+  return new Promise((resolve, reject) => {
+    chrome.debugger.sendCommand(target, method, params, (result) => {
+      const err = chrome.runtime.lastError;
+      if (err) {
+        reject(new Error(err.message));
+      } else {
+        resolve(result);
+      }
+    });
+  });
+}
+
+function attachDebugger(target) {
+  return new Promise((resolve, reject) => {
+    chrome.debugger.attach(target, '1.3', () => {
+      const err = chrome.runtime.lastError;
+      if (err && !String(err.message || '').includes('Already attached')) {
+        reject(new Error(err.message));
+      } else {
+        resolve();
+      }
+    });
+  });
+}
+
+function detachDebugger(target) {
+  return new Promise((resolve) => {
+    chrome.debugger.detach(target, () => {
+      void chrome.runtime.lastError;
+      resolve();
+    });
+  });
+}
+
+/**
+ * Dispatches true browser-process C++ RenderWidgetHost key events and Blink editing commands:
+ *   Action 1: Ctrl+A (commands: ['selectAll'])
+ *   Delay:    settings.stepDelayMs (default 40ms)
+ *   Action 2: Ctrl+C (commands: ['copy'])
+ *
+ * Works inside CDK CRM, Citrix Workspace Web, Google Docs canvas, cross-origin iframes,
+ * closed Shadow DOM components, PDF viewers, and standalone ChromeOS PWA windows.
+ */
+async function executeNativeBrowserCtrlACtrlC(tabId, delayMs) {
+  if (!tabId || !chrome.debugger) return false;
+  if (activeDebuggerTabs.has(tabId)) return false;
+
+  activeDebuggerTabs.add(tabId);
+  const target = { tabId };
+
+  try {
+    await attachDebugger(target);
+
+    // Action 1: Native Ctrl + A (Select All)
+    await sendCdpCommand(target, 'Input.dispatchKeyEvent', {
+      type: 'rawKeyDown',
+      modifiers: 2,
+      key: 'Control',
+      code: 'ControlLeft',
+      windowsVirtualKeyCode: 17,
+      nativeVirtualKeyCode: 17
+    });
+    await sendCdpCommand(target, 'Input.dispatchKeyEvent', {
+      type: 'rawKeyDown',
+      modifiers: 2,
+      key: 'a',
+      code: 'KeyA',
+      windowsVirtualKeyCode: 65,
+      nativeVirtualKeyCode: 65,
+      commands: ['selectAll']
+    });
+    await sendCdpCommand(target, 'Input.dispatchKeyEvent', {
+      type: 'keyUp',
+      modifiers: 2,
+      key: 'a',
+      code: 'KeyA',
+      windowsVirtualKeyCode: 65,
+      nativeVirtualKeyCode: 65
+    });
+    await sendCdpCommand(target, 'Input.dispatchKeyEvent', {
+      type: 'keyUp',
+      modifiers: 0,
+      key: 'Control',
+      code: 'ControlLeft',
+      windowsVirtualKeyCode: 17,
+      nativeVirtualKeyCode: 17
+    });
+
+    if (delayMs > 0) {
+      await sleep(delayMs);
+    }
+
+    // Action 2: Native Ctrl + C (Copy)
+    await sendCdpCommand(target, 'Input.dispatchKeyEvent', {
+      type: 'rawKeyDown',
+      modifiers: 2,
+      key: 'Control',
+      code: 'ControlLeft',
+      windowsVirtualKeyCode: 17,
+      nativeVirtualKeyCode: 17
+    });
+    await sendCdpCommand(target, 'Input.dispatchKeyEvent', {
+      type: 'rawKeyDown',
+      modifiers: 2,
+      key: 'c',
+      code: 'KeyC',
+      windowsVirtualKeyCode: 67,
+      nativeVirtualKeyCode: 67,
+      commands: ['copy']
+    });
+    await sendCdpCommand(target, 'Input.dispatchKeyEvent', {
+      type: 'keyUp',
+      modifiers: 2,
+      key: 'c',
+      code: 'KeyC',
+      windowsVirtualKeyCode: 67,
+      nativeVirtualKeyCode: 67
+    });
+    await sendCdpCommand(target, 'Input.dispatchKeyEvent', {
+      type: 'keyUp',
+      modifiers: 0,
+      key: 'Control',
+      code: 'ControlLeft',
+      windowsVirtualKeyCode: 17,
+      nativeVirtualKeyCode: 17
+    });
+
+    await recordExecution('native-browser-keystrokes');
+    return true;
+  } catch (err) {
+    console.warn('[F4 Macro] Native CDP key dispatch failed:', err);
+    return false;
+  } finally {
+    await detachDebugger(target);
+    activeDebuggerTabs.delete(tabId);
+  }
+}
+
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!message || typeof message !== 'object') return false;
 
   switch (message.type) {
@@ -157,16 +410,45 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 
     case 'RESET_STATS': {
       initPromise.then(async () => {
-        stats = { runCount: 0, lastTriggeredAt: null };
+        stats = { runCount: 0, lastTriggeredAt: null, lastEngine: null };
         await chrome.storage.local.set({ stats });
         sendResponse({ ok: true, stats });
       });
       return true;
     }
 
+    case 'COPY_VIA_OFFSCREEN': {
+      initPromise.then(async () => {
+        const ok = await writeClipboardViaOffscreen(message.text || '');
+        if (ok) {
+          await recordExecution('offscreen-clipboard');
+        }
+        sendResponse({ ok, stats });
+      });
+      return true;
+    }
+
+    case 'EXECUTE_NATIVE_CTRL_A_CTRL_C': {
+      initPromise.then(async () => {
+        const tabId = sender?.tab?.id || message.tabId;
+        const delayMs = Number(message.stepDelayMs ?? settings.stepDelayMs ?? 40);
+        const ok = await executeNativeBrowserCtrlACtrlC(tabId, delayMs);
+        sendResponse({ ok, stats });
+      });
+      return true;
+    }
+
+    case 'REINJECT_ALL': {
+      initPromise.then(async () => {
+        await injectIntoAllOpenWindows();
+        sendResponse({ ok: true });
+      });
+      return true;
+    }
+
     case 'RECORD_MACRO_RUN': {
       initPromise.then(async () => {
-        await recordExecution();
+        await recordExecution(message.engine || 'dom-direct');
         sendResponse({ ok: true, stats });
       });
       return true;

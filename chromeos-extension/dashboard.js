@@ -15,6 +15,7 @@ const resetF4Btn = document.getElementById('resetF4Btn');
 const dashboardDelayRange = document.getElementById('dashboardDelayRange');
 const dashboardDelayValue = document.getElementById('dashboardDelayValue');
 const badgeFeedbackToggle = document.getElementById('badgeFeedbackToggle');
+const forceNativeDashboardToggle = document.getElementById('forceNativeDashboardToggle');
 const copyKeyboardSettingsUrlBtn = document.getElementById('copyKeyboardSettingsUrlBtn');
 const copyPathBanner = document.getElementById('copyPathBanner');
 
@@ -42,6 +43,9 @@ function render(state) {
   const { settings, stats } = state;
   masterToggle.checked = Boolean(settings.enabled);
   badgeFeedbackToggle.checked = Boolean(settings.badgeFeedback);
+  if (forceNativeDashboardToggle) {
+    forceNativeDashboardToggle.checked = Boolean(settings.forceNativeKeystrokes);
+  }
 
   const delay = Number(settings.stepDelayMs ?? 40);
   dashboardDelayRange.value = delay;
@@ -58,7 +62,7 @@ function render(state) {
 
   if (settings.enabled) {
     statusBadge.className = 'status-pill ok';
-    statusBadge.textContent = 'Active — Any Keyboard';
+    statusBadge.textContent = settings.forceNativeKeystrokes ? 'Native Keystrokes Mode' : 'Active — All Apps';
   } else {
     statusBadge.className = 'status-pill warn';
     statusBadge.textContent = 'Paused';
@@ -85,6 +89,10 @@ masterToggle.addEventListener('change', () => {
 
 badgeFeedbackToggle.addEventListener('change', () => {
   updateSettings({ badgeFeedback: badgeFeedbackToggle.checked });
+});
+
+forceNativeDashboardToggle?.addEventListener('change', () => {
+  updateSettings({ forceNativeKeystrokes: forceNativeDashboardToggle.checked });
 });
 
 dashboardDelayRange.addEventListener('input', () => {

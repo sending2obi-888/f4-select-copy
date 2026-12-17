@@ -135,6 +135,19 @@ Action 2 (Ctrl+C) copies it straight to your Chromebook clipboard—regardless o
 
       <div class="setting-row">
         <div>
+          <div class="setting-title">Force Native Browser Keystrokes (<code>Ctrl+A</code> → <code>Ctrl+C</code>)</div>
+          <div class="setting-desc">
+            Always inject low-level browser <code>Input.dispatchKeyEvent</code> keystrokes &amp; commands (automatically used for Citrix, Canvas, cross-origin CRM iframes, and Google Docs).
+          </div>
+        </div>
+        <label class="switch">
+          <input type="checkbox" id="forceNativeDashboardToggle" />
+          <span class="slider"></span>
+        </label>
+      </div>
+
+      <div class="setting-row">
+        <div>
           <div class="setting-title">Toolbar “COPY” Badge Flash</div>
           <div class="setting-desc">Briefly flash a green <code>COPY</code> badge on the extension icon when triggered.</div>
         </div>

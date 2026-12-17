@@ -12,7 +12,7 @@
       <span id="triggerKeycap" class="keycap keycap-primary">F4</span>
       <div>
         <div style="font-weight: 700; font-size: 14px;">Select All &amp; Copy</div>
-        <div class="muted" style="font-size: 11.5px;">Works With Any Active Keyboard</div>
+        <div class="muted" style="font-size: 11.5px;">All-Apps &amp; CDK CRM Engine v1.2</div>
       </div>
     </div>
     <label class="switch" title="Enable or pause macro">
@@ -38,37 +38,53 @@
     </div>
   </div>
 
-  <div class="card" style="padding: 12px 14px; margin-bottom: 12px;">
+  <div class="card" style="padding: 12px 14px; margin-bottom: 10px;">
     <div class="header-row" style="margin-bottom: 6px;">
-      <span style="font-size: 12.5px; font-weight: 600;">Keyboard Compatibility</span>
-      <span id="statusPill" class="status-pill ok">Any Keyboard Active</span>
+      <span style="font-size: 12.5px; font-weight: 600;">All-Apps Coverage</span>
+      <span id="statusPill" class="status-pill ok">Active — All Apps</span>
     </div>
     <div id="statusHelp" class="muted" style="font-size: 11.5px;">
-      No keyboard switching required—keep your normal US or international keyboard active!
+      Covers Chrome tabs, PWAs (CDK CRM), nested iframes, Shadow DOM, and Citrix/Canvas—with any active keyboard.
     </div>
   </div>
 
-  <div class="card" style="padding: 10px 14px; margin-bottom: 12px;">
-    <div class="setting-row" style="padding: 4px 0; border: none;">
+  <div class="card" style="padding: 10px 14px; margin-bottom: 10px;">
+    <div class="setting-row" style="padding: 6px 0;">
+      <div>
+        <div class="setting-title" style="font-size: 12.5px;">Force Native Keystrokes</div>
+        <div class="setting-desc">Always inject OS/Browser-level <code>Ctrl+A</code> &amp; <code>Ctrl+C</code></div>
+      </div>
+      <label class="switch" title="Always use native browser C++ Input.dispatchKeyEvent">
+        <input type="checkbox" id="forceNativeToggle" />
+        <span class="slider"></span>
+      </label>
+    </div>
+
+    <div class="setting-row" style="padding: 6px 0; border: none;">
       <div>
         <div class="setting-title" style="font-size: 12.5px;">Sequence Delay</div>
         <div class="setting-desc">Pause between Ctrl+A and Ctrl+C</div>
       </div>
       <div style="display: flex; align-items: center; gap: 6px;">
-        <input type="range" id="delayRange" min="0" max="200" step="10" value="40" style="width: 90px;" />
+        <input type="range" id="delayRange" min="0" max="200" step="10" value="40" style="width: 86px;" />
         <span id="delayLabel" class="mono" style="font-size: 12px; min-width: 38px; text-align: right;">40ms</span>
       </div>
     </div>
   </div>
 
-  <div class="header-row" style="font-size: 12px; margin-bottom: 12px; padding: 0 2px;">
-    <span class="muted">Times triggered: <strong id="runCount" style="color: var(--text);">0</strong></span>
+  <div class="header-row" style="font-size: 12px; margin-bottom: 10px; padding: 0 2px;">
+    <span class="muted">Triggered: <strong id="runCount" style="color: var(--text);">0</strong>x</span>
     <span id="lastRunText" class="muted">Ready</span>
   </div>
 
-  <button id="openDashboardBtn" class="btn btn-primary btn-full">
-    Open Settings &amp; Live Key Tester
-  </button>
+  <div style="display: flex; flex-direction: column; gap: 6px;">
+    <button id="reinjectBtn" class="btn btn-full">
+      Sync / Refresh All Open App Windows
+    </button>
+    <button id="openDashboardBtn" class="btn btn-primary btn-full">
+      Open Settings &amp; Live Key Tester
+    </button>
+  </div>
 
   <script src="popup.js"></script>
 </body>

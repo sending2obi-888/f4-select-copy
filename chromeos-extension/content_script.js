@@ -1,17 +1,16 @@
 /**
- * F4 Select All & Copy — Keyboard-Independent Universal Macro Script
+ * F4 Select All & Copy — All-Apps & Enterprise CRM Content Script (v1.2.0)
  *
- * Works immediately regardless of which keyboard layout or input method is active
- * (US, International, UK, Spanish, Japanese, Dvorak, etc. — zero keyboard switching).
+ * Engineered specifically to handle complex enterprise apps & PWAs (including CDK CRM,
+ * Elead CRM, Citrix Workspace Web, Google Docs, Salesforce, dynamic `about:blank` /
+ * `document.write()` iframes, `<frameset>` frames, closed Shadow DOM Web Components,
+ * and sandboxed iframes with strict Clipboard Permissions-Policy).
  *
- * Intercepts physical F4 (`e.code === 'F4'` or `e.key === 'F4'`) and executes:
- *   1. Action 1 (Ctrl+A / Select All in active text window)
- *   2. Configurable sequence delay (default 40ms, preserving Chrome Transient User Activation)
- *   3. Action 2 (Ctrl+C / Copy to Chromebook system clipboard)
+ * Works regardless of which keyboard layout is active.
  */
 (() => {
-  if (window.__f4SelectCopyInstalled) return;
-  window.__f4SelectCopyInstalled = true;
+  if (window.__f4SelectCopyV12Installed) return;
+  window.__f4SelectCopyV12Installed = true;
 
   const DEFAULT_CACHE = {
     enabled: true,
@@ -21,10 +20,14 @@
     requireAlt: false,
     requireShift: false,
     stepDelayMs: 40,
-    allowInPasswordFields: false
+    allowInPasswordFields: false,
+    forceNativeKeystrokes: false
   };
 
   let cachedSettings = { ...DEFAULT_CACHE };
+  const suppressedKeyUps = new Set();
+  const hookedWindows = new WeakSet();
+  let reqCounter = 0;
 
   function syncSettings() {
     try {
@@ -35,9 +38,7 @@
           cachedSettings = { ...DEFAULT_CACHE, ...res.settings };
         }
       });
-    } catch (_) {
-      // Ignore invalidated extension context after reload
-    }
+    } catch (_) {}
   }
 
   syncSettings();
@@ -48,14 +49,11 @@
         cachedSettings = { ...DEFAULT_CACHE, ...changes.settings.newValue };
       }
     });
-  } catch (_) {
-    // Ignore
-  }
+  } catch (_) {}
 
   function matchesTrigger(e) {
     if (!cachedSettings.enabled) return false;
     if (e.isComposing || e.keyCode === 229 || e.key === 'Process') return false;
-    if (e.repeat) return false;
 
     const codeMatch = Boolean(cachedSettings.triggerCode && e.code === cachedSettings.triggerCode);
     const keyMatch = Boolean(cachedSettings.triggerKey && e.key === cachedSettings.triggerKey);
@@ -68,182 +66,332 @@
     return true;
   }
 
-  function getDeepActiveElement(root = document) {
-    let active = root.activeElement;
-    while (active && active.shadowRoot && active.shadowRoot.activeElement) {
-      active = active.shadowRoot.activeElement;
+  function resolveTargetFromEventAndDom(e, doc) {
+    // 1. Check composedPath()[0] first — penetrates Shadow DOM event targets directly!
+    if (typeof e.composedPath === 'function') {
+      const path = e.composedPath();
+      if (path && path.length > 0 && path[0] instanceof Element) {
+        const first = path[0];
+        const tag = (first.tagName || '').toUpperCase();
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || first.isContentEditable) {
+          return first;
+        }
+      }
     }
-    return active;
+
+    // 2. Walk activeElement across open ShadowRoots and same-origin iframes/frames
+    let cur = (doc || document).activeElement;
+    const visited = new Set();
+    while (cur && !visited.has(cur)) {
+      visited.add(cur);
+      if (cur.shadowRoot && cur.shadowRoot.activeElement) {
+        cur = cur.shadowRoot.activeElement;
+        continue;
+      }
+      const tag = (cur.tagName || '').toUpperCase();
+      if (tag === 'IFRAME' || tag === 'FRAME') {
+        try {
+          if (cur.contentDocument && cur.contentDocument.activeElement) {
+            cur = cur.contentDocument.activeElement;
+            continue;
+          }
+        } catch (_) {
+          // Cross-origin frame holds focus -> return the IFRAME so we escalate to Native C++ Keystrokes!
+          return cur;
+        }
+      }
+      break;
+    }
+    return cur;
   }
 
-  function dispatchSyntheticCtrlKey(target, letter, code, keyCode) {
-    if (!target || typeof target.dispatchEvent !== 'function') return;
-    const init = {
-      key: letter,
-      code,
-      keyCode,
-      which: keyCode,
-      ctrlKey: true,
-      bubbles: true,
-      cancelable: true,
-      composed: true
+  function requestMainWorldSelection(targetWin) {
+    let result = null;
+    const reqId = `f4_${Date.now()}_${++reqCounter}`;
+    const listener = (ev) => {
+      if (ev?.detail?.reqId === reqId) {
+        result = ev.detail;
+      }
     };
     try {
-      target.dispatchEvent(new KeyboardEvent('keydown', init));
-      target.dispatchEvent(new KeyboardEvent('keyup', init));
-    } catch (_) {
-      // Ignore synthetic dispatch restrictions
-    }
+      targetWin.addEventListener('__f4_macro_select_response__', listener);
+      targetWin.dispatchEvent(
+        new CustomEvent('__f4_macro_select_request__', { detail: { reqId } })
+      );
+      targetWin.removeEventListener('__f4_macro_select_response__', listener);
+    } catch (_) {}
+    return result;
   }
 
-  function isCanvasOrCustomShortcutEditor(el) {
+  function requiresNativeBrowserKeystrokes(el) {
+    if (cachedSettings.forceNativeKeystrokes) return true;
     const host = location.hostname || '';
     if (host.includes('docs.google.com')) return true;
     if (!el) return false;
-    const cls = String(el.className || '');
-    return (
-      cls.includes('docs-texteventtarget') ||
-      cls.includes('monaco') ||
-      cls.includes('cm-content') ||
-      cls.includes('ace_text-input')
-    );
-  }
-
-  function performSelectAll(el) {
-    if (!el) return { selectedText: '' };
 
     const tag = (el.tagName || '').toUpperCase();
-
-    // 1. Canvas / custom JS shortcut editors (Google Docs, Sheets, Monaco, Ace)
-    if (isCanvasOrCustomShortcutEditor(el)) {
-      dispatchSyntheticCtrlKey(el, 'a', 'KeyA', 65);
-      try {
-        document.execCommand('selectAll');
-      } catch (_) {}
-      const sel = window.getSelection();
-      return { selectedText: sel ? sel.toString() : '', customEditor: true };
+    // Cross-origin iframe, Citrix/VDI canvas, PDF/Flash/Plugin embed, or Flutter glass pane
+    if (tag === 'CANVAS' || tag === 'EMBED' || tag === 'OBJECT' || tag === 'WEBVIEW' || tag === 'FLT-GLASS-PANE') {
+      return true;
     }
+    if (tag === 'IFRAME' || tag === 'FRAME') {
+      try {
+        // If contentDocument is inaccessible, it's a cross-origin iframe holding focus
+        if (!el.contentDocument) return true;
+      } catch (_) {
+        return true;
+      }
+    }
+    const cls = String(el.className || '');
+    if (cls.includes('docs-texteventtarget') || cls.includes('citrix') || cls.includes('ica-')) {
+      return true;
+    }
+    return false;
+  }
 
-    // 2. Standard <textarea> and text-like <input>
+  function selectAllInStandardControl(el) {
+    if (!el) return null;
+    const doc = el.ownerDocument || document;
+    const win = doc.defaultView || window;
+    const tag = (el.tagName || '').toUpperCase();
+
     if (tag === 'TEXTAREA' || tag === 'INPUT') {
       const inputType = (el.type || 'text').toLowerCase();
       if (inputType === 'password' && !cachedSettings.allowInPasswordFields) {
         return { aborted: true };
       }
-      const selectableInputTypes = new Set([
-        'text', 'search', 'url', 'tel', 'email', 'password', 'number'
+      const nonTextTypes = new Set([
+        'button', 'checkbox', 'color', 'file', 'hidden', 'image', 'radio', 'range', 'reset', 'submit'
       ]);
-      if (tag === 'TEXTAREA' || selectableInputTypes.has(inputType)) {
-        el.focus();
-        if (typeof el.select === 'function') {
-          el.select();
-        }
-        try {
-          if (typeof el.setSelectionRange === 'function' && typeof el.value === 'string') {
-            el.setSelectionRange(0, el.value.length);
-          }
-        } catch (_) {
-          // email/number inputs do not support setSelectionRange; el.select() already selected all
-        }
-        return { selectedText: typeof el.value === 'string' ? el.value : '' };
+      if (tag === 'INPUT' && nonTextTypes.has(inputType)) {
+        return null;
       }
+      el.focus();
+      if (typeof el.select === 'function') {
+        el.select();
+      }
+      try {
+        if (typeof el.setSelectionRange === 'function' && typeof el.value === 'string') {
+          el.setSelectionRange(0, el.value.length);
+        }
+      } catch (_) {}
+      return {
+        handled: true,
+        text: typeof el.value === 'string' ? el.value : '',
+        doc
+      };
     }
 
-    // 3. Rich text [contenteditable] regions (Gmail, Notion, Slack, web editors)
     if (el.isContentEditable) {
       el.focus();
-      let usedExec = false;
+      let ok = false;
       try {
-        usedExec = document.execCommand('selectAll');
-      } catch (_) {
-        usedExec = false;
-      }
-      const selection = window.getSelection();
-      if (!usedExec && selection) {
-        const range = document.createRange();
+        ok = doc.execCommand('selectAll');
+      } catch (_) {}
+      const sel = win.getSelection?.();
+      if (!ok && sel) {
+        const range = doc.createRange();
         range.selectNodeContents(el);
-        selection.removeAllRanges();
-        selection.addRange(range);
-      }
-      return { selectedText: selection ? selection.toString() : '' };
-    }
-
-    // 4. General active web page window
-    try {
-      document.execCommand('selectAll');
-      const sel = window.getSelection();
-      return { selectedText: sel ? sel.toString() : '' };
-    } catch (_) {
-      const sel = window.getSelection();
-      if (sel && document.body) {
-        const range = document.createRange();
-        range.selectNodeContents(document.body);
         sel.removeAllRanges();
         sel.addRange(range);
-        return { selectedText: sel.toString() };
       }
+      return {
+        handled: true,
+        text: sel ? sel.toString() : (el.innerText || ''),
+        doc
+      };
     }
-    return { selectedText: '' };
+
+    return null;
   }
 
-  async function performCopy(el, fallbackText, isCustomEditor) {
-    if (isCustomEditor && el) {
-      dispatchSyntheticCtrlKey(el, 'c', 'KeyC', 67);
-    }
-
-    let copied = false;
+  async function copyWithGuaranteedFallback(doc, text) {
+    let copiedInDoc = false;
     try {
-      copied = document.execCommand('copy');
+      copiedInDoc = (doc || document).execCommand('copy');
     } catch (_) {
-      copied = false;
+      copiedInDoc = false;
     }
 
-    if (!copied && typeof fallbackText === 'string' && fallbackText.length > 0 && navigator.clipboard?.writeText) {
+    if (copiedInDoc) {
       try {
-        await navigator.clipboard.writeText(fallbackText);
-        copied = true;
-      } catch (_) {
-        // Ignore clipboard write rejection
-      }
+        chrome.runtime.sendMessage({ type: 'RECORD_MACRO_RUN', engine: 'dom-execCommand' });
+      } catch (_) {}
+      return true;
     }
-    return copied;
+
+    if (typeof text === 'string' && text.length > 0) {
+      // Try async Clipboard API in current context
+      if (navigator.clipboard?.writeText) {
+        try {
+          await navigator.clipboard.writeText(text);
+          chrome.runtime.sendMessage({ type: 'RECORD_MACRO_RUN', engine: 'navigator-clipboard' });
+          return true;
+        } catch (_) {
+          // Blocked by CRM iframe Permissions-Policy -> fall through to privileged Offscreen Document!
+        }
+      }
+
+      // Privileged extension Offscreen Document write (immune to any CRM Permissions-Policy!)
+      const offscreenOk = await new Promise((resolve) => {
+        try {
+          chrome.runtime.sendMessage({ type: 'COPY_VIA_OFFSCREEN', text }, (resp) => {
+            resolve(Boolean(!chrome.runtime?.lastError && resp?.ok));
+          });
+        } catch (_) {
+          resolve(false);
+        }
+      });
+      if (offscreenOk) return true;
+    }
+
+    return false;
   }
 
-  window.addEventListener(
-    'keydown',
-    (e) => {
-      // Let dashboard key-recorder capture raw keys when active
-      if (document.documentElement?.dataset?.f4RecordingKey === 'true') {
-        return;
-      }
+  function triggerNativeBrowserCtrlACtrlC(delayMs) {
+    try {
+      chrome.runtime.sendMessage({
+        type: 'EXECUTE_NATIVE_CTRL_A_CTRL_C',
+        stepDelayMs: delayMs
+      });
+    } catch (_) {}
+  }
 
-      if (!matchesTrigger(e)) {
-        return;
-      }
+  function onCaptureKeyDown(e) {
+    if (document.documentElement?.dataset?.f4RecordingKey === 'true') {
+      return;
+    }
 
+    if (!matchesTrigger(e)) {
+      return;
+    }
+
+    const token = e.code || e.key || 'F4';
+    const isRepeat = e.repeat || suppressedKeyUps.has(token);
+    suppressedKeyUps.add(token);
+
+    // Block CDK CRM or browser from reacting to F4
+    e.preventDefault();
+    e.stopPropagation();
+    if (typeof e.stopImmediatePropagation === 'function') {
+      e.stopImmediatePropagation();
+    }
+
+    if (isRepeat) return;
+
+    const ownerDoc = e.currentTarget?.document || e.target?.ownerDocument || document;
+    const ownerWin = ownerDoc.defaultView || window;
+    const delay = Math.max(0, Number(cachedSettings.stepDelayMs ?? 40));
+    const targetEl = resolveTargetFromEventAndDom(e, ownerDoc);
+
+    // Path A: Canvas / Citrix / Google Docs / Cross-origin iframe / Forced Native Mode
+    if (requiresNativeBrowserKeystrokes(targetEl)) {
+      triggerNativeBrowserCtrlACtrlC(delay);
+      return;
+    }
+
+    // Path B: Direct <input>, <textarea>, or [contenteditable]
+    let step1 = selectAllInStandardControl(targetEl);
+    if (step1?.aborted) return;
+
+    // Path C: Closed Shadow DOM Web Component or MAIN-world CRM editor (CKEditor, TinyMCE, Monaco, Ace)
+    if (!step1) {
+      const mainRes = requestMainWorldSelection(ownerWin);
+      if (mainRes?.isPassword && !cachedSettings.allowInPasswordFields) return;
+      if (mainRes?.handled) {
+        step1 = {
+          handled: true,
+          text: mainRes.text || '',
+          doc: ownerDoc
+        };
+      }
+    }
+
+    // If neither standard DOM nor MAIN-world Shadow DOM found a text control (e.g. custom CRM grid,
+    // VDI surface, or static text), escalate directly to Native C++ Browser Ctrl+A -> Ctrl+C!
+    if (!step1 || !step1.handled) {
+      triggerNativeBrowserCtrlACtrlC(delay);
+      return;
+    }
+
+    setTimeout(async () => {
+      const activeSel = ownerWin.getSelection ? ownerWin.getSelection().toString() : '';
+      const textToCopy = step1.text || activeSel;
+      const copied = await copyWithGuaranteedFallback(step1.doc, textToCopy);
+
+      // Final safety net: if DOM + Offscreen still had nothing to copy, run Native C++ Ctrl+A -> Ctrl+C
+      if (!copied) {
+        triggerNativeBrowserCtrlACtrlC(delay);
+      }
+    }, delay);
+  }
+
+  function onCaptureKeyUp(e) {
+    const token = e.code || e.key || 'F4';
+    if (suppressedKeyUps.has(token) || matchesTrigger(e)) {
+      suppressedKeyUps.delete(token);
       e.preventDefault();
       e.stopPropagation();
+      if (typeof e.stopImmediatePropagation === 'function') {
+        e.stopImmediatePropagation();
+      }
+    }
+  }
 
-      // Execute Step 1 synchronously inside user's F4 keydown gesture
-      const targetEl = getDeepActiveElement(document);
-      const step1 = performSelectAll(targetEl);
-      if (step1?.aborted) return;
+  /**
+   * Hooks a Window and recursively hooks any same-origin `<frame>` / `<iframe>` elements—
+   * crucial for enterprise CRMs like CDK / Elead CRM that rewrite editor iframes via
+   * `document.open(); document.write(...)` after `document_start`.
+   */
+  function attachWindowListeners(win) {
+    if (!win || hookedWindows.has(win)) return;
+    try {
+      // Touch win.document to confirm same-origin access
+      void win.document;
+    } catch (_) {
+      return;
+    }
 
-      const delay = Math.max(0, Number(cachedSettings.stepDelayMs ?? 40));
+    hookedWindows.add(win);
+    win.addEventListener('keydown', onCaptureKeyDown, true);
+    win.addEventListener('keyup', onCaptureKeyUp, true);
 
-      // Execute Step 2 after configured sequence pause (within Chrome's transient user activation window)
-      setTimeout(async () => {
-        const latestSel =
-          step1.selectedText ||
-          (window.getSelection ? window.getSelection().toString() : '');
-        await performCopy(targetEl, latestSel, Boolean(step1.customEditor));
-        try {
-          chrome.runtime.sendMessage({ type: 'RECORD_MACRO_RUN' });
-        } catch (_) {
-          // Ignore
+    const scanFrames = () => {
+      try {
+        const frames = win.document.querySelectorAll('iframe, frame');
+        for (const frame of frames) {
+          if (!frame.__f4LoadHooked) {
+            frame.__f4LoadHooked = true;
+            frame.addEventListener('load', () => {
+              try {
+                if (frame.contentWindow) attachWindowListeners(frame.contentWindow);
+              } catch (_) {}
+            });
+          }
+          try {
+            if (frame.contentWindow) attachWindowListeners(frame.contentWindow);
+          } catch (_) {}
         }
-      }, delay);
-    },
-    true
-  );
+      } catch (_) {}
+    };
+
+    scanFrames();
+    win.addEventListener('focusin', scanFrames, true);
+    win.addEventListener('DOMContentLoaded', scanFrames, { once: true });
+
+    try {
+      const attachObserver = () => {
+        if (!win.document?.documentElement) return;
+        const obs = new win.MutationObserver(scanFrames);
+        obs.observe(win.document.documentElement, { childList: true, subtree: true });
+      };
+      if (win.document?.documentElement) {
+        attachObserver();
+      } else {
+        win.addEventListener('DOMContentLoaded', attachObserver, { once: true });
+      }
+    } catch (_) {}
+  }
+
+  attachWindowListeners(window);
 })();

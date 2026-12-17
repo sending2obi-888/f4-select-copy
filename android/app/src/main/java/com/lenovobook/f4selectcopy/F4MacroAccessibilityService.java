@@ -154,18 +154,58 @@ public class F4MacroAccessibilityService extends AccessibilityService {
         return t != null ? t : "";
     }
 
+    private static boolean supportsTextSelectionOrEditable(AccessibilityNodeInfo node) {
+        if (node == null) return false;
+        if (node.isEditable()) return true;
+        List<AccessibilityNodeInfo.AccessibilityAction> actions = node.getActionList();
+        if (actions != null) {
+            for (AccessibilityNodeInfo.AccessibilityAction act : actions) {
+                int id = act.getId();
+                if (id == AccessibilityNodeInfo.ACTION_SET_SELECTION
+                        || id == AccessibilityNodeInfo.ACTION_SET_TEXT
+                        || id == AccessibilityNodeInfo.ACTION_PASTE) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     private AccessibilityNodeInfo findActiveEditableOrFocusedTextNode() {
-        // 1. Direct input focus lookup
+        // 1. Direct input focus lookup (and drill inside if focus is an outer WebView / FlutterView host)
         AccessibilityNodeInfo directFocus = findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
         if (directFocus != null) {
-            return directFocus;
+            if (supportsTextSelectionOrEditable(directFocus)) {
+                return directFocus;
+            }
+            AccessibilityNodeInfo inner = searchEditableOrFocused(directFocus);
+            return inner != null ? inner : directFocus;
         }
 
-        // 2. Active window root traversal
+        // 2. Multi-window Chromebook desktop traversal (prioritize focused window first!)
+        List<AccessibilityWindowInfo> windows = getWindows();
+        if (windows != null) {
+            for (AccessibilityWindowInfo win : windows) {
+                if (win.isFocused() || win.isActive()) {
+                    AccessibilityNodeInfo root = win.getRoot();
+                    if (root != null) {
+                        AccessibilityNodeInfo focus = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+                        if (focus != null && supportsTextSelectionOrEditable(focus)) {
+                            return focus;
+                        }
+                        AccessibilityNodeInfo candidate = searchEditableOrFocused(root);
+                        if (candidate != null) return candidate;
+                        if (focus != null) return focus;
+                    }
+                }
+            }
+        }
+
+        // 3. Active window root fallback
         AccessibilityNodeInfo activeRoot = getRootInActiveWindow();
         if (activeRoot != null) {
             AccessibilityNodeInfo rootInputFocus = activeRoot.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
-            if (rootInputFocus != null) {
+            if (rootInputFocus != null && supportsTextSelectionOrEditable(rootInputFocus)) {
                 return rootInputFocus;
             }
             AccessibilityNodeInfo found = searchEditableOrFocused(activeRoot);
@@ -174,39 +214,31 @@ public class F4MacroAccessibilityService extends AccessibilityService {
             }
         }
 
-        // 3. Multi-window Chromebook desktop traversal (focused window first)
-        List<AccessibilityWindowInfo> windows = getWindows();
-        if (windows != null) {
-            for (AccessibilityWindowInfo win : windows) {
-                if (win.isFocused() || win.isActive()) {
-                    AccessibilityNodeInfo root = win.getRoot();
-                    if (root != null) {
-                        AccessibilityNodeInfo focus = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
-                        if (focus != null) return focus;
-                        AccessibilityNodeInfo candidate = searchEditableOrFocused(root);
-                        if (candidate != null) return candidate;
-                    }
-                }
-            }
-        }
-
         return null;
     }
 
     private AccessibilityNodeInfo searchEditableOrFocused(AccessibilityNodeInfo node) {
         if (node == null) return null;
-        if (node.isFocused() && (node.isEditable() || node.getText() != null)) {
-            return node;
-        }
+        // Depth-first into children first so inner WebView/Flutter input nodes win over outer containers
         int count = node.getChildCount();
+        AccessibilityNodeInfo fallbackEditable = null;
         for (int i = 0; i < count; i++) {
             AccessibilityNodeInfo child = node.getChild(i);
             if (child != null) {
                 AccessibilityNodeInfo hit = searchEditableOrFocused(child);
-                if (hit != null) return hit;
+                if (hit != null) {
+                    if (hit.isFocused()) return hit;
+                    if (fallbackEditable == null) fallbackEditable = hit;
+                }
             }
         }
-        if (node.isEditable()) {
+        if (node.isFocused() && (supportsTextSelectionOrEditable(node) || node.getText() != null)) {
+            return node;
+        }
+        if (fallbackEditable != null) {
+            return fallbackEditable;
+        }
+        if (supportsTextSelectionOrEditable(node)) {
             return node;
         }
         return null;
