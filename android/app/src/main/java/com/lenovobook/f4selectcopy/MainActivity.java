@@ -39,6 +39,7 @@ public class MainActivity extends Activity {
     private TextView serviceStatusBadge;
     private TextView serviceStatusDetail;
     private Switch masterSwitch;
+    private Switch altVSwitch;
     private Switch toastSwitch;
     private TextView triggerBadgeView;
     private TextView pipelineSummaryView;
@@ -53,6 +54,15 @@ public class MainActivity extends Activity {
     private final BroadcastReceiver stateReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
+            if (intent != null && MacroPrefs.ACTION_ALT_V_TRIGGERED.equals(intent.getAction())) {
+                if (keyInspectorView != null) {
+                    keyInspectorView.setText("Last key detected: Alt+V (Step 3 triggered)");
+                }
+                if (clipboardResultView != null) {
+                    clipboardResultView.setText("All 3 steps executed: 1) Ctrl+A → 2) Ctrl+C → 3) Alt+V!");
+                    clipboardResultView.setVisibility(View.VISIBLE);
+                }
+            }
             refreshUiState();
         }
     };
@@ -68,6 +78,7 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         IntentFilter filter = new IntentFilter(MacroPrefs.ACTION_STATE_UPDATED);
+        filter.addAction(MacroPrefs.ACTION_ALT_V_TRIGGERED);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             registerReceiver(stateReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
         } else {
@@ -116,7 +127,8 @@ public class MainActivity extends Activity {
             }
 
             if (keyInspectorView != null) {
-                keyInspectorView.setText("Last key detected: " + keyName + " (keyCode=" + code + ")");
+                String prefix = event.isAltPressed() ? "Alt+" : (event.isCtrlPressed() ? "Ctrl+" : "");
+                keyInspectorView.setText("Last key detected: " + prefix + keyName + " (keyCode=" + code + ")");
             }
 
             // Local sandbox fallback when testing inside MainActivity before AccessibilityService is toggled on
@@ -139,22 +151,41 @@ public class MainActivity extends Activity {
         // Action 1: Ctrl+A (Select All)
         target.selectAll();
 
-        int delay = MacroPrefs.getStepDelayMs(this);
+        final int delay = MacroPrefs.getStepDelayMs(this);
         // Action 2: Ctrl+C (Copy)
         mainHandler.postDelayed(() -> {
             int start = Math.max(0, Math.min(target.getSelectionStart(), target.getSelectionEnd()));
             int end = Math.max(0, Math.max(target.getSelectionStart(), target.getSelectionEnd()));
-            CharSequence selected = target.getText().subSequence(start, end);
+            final CharSequence selected = target.getText().subSequence(start, end);
             ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
             if (cm != null) {
                 cm.setPrimaryClip(ClipData.newPlainText("F4 Select & Copy", selected));
             }
-            MacroPrefs.recordExecution(MainActivity.this, "in-app-sandbox");
-            clipboardResultView.setText(
-                    "Copied " + selected.length() + " chars via Action 1 (Select All) → Action 2 (Copy)!"
-            );
-            clipboardResultView.setVisibility(View.VISIBLE);
-            refreshUiState();
+
+            if (!MacroPrefs.isEnableAltV(MainActivity.this)) {
+                MacroPrefs.recordExecution(MainActivity.this, "in-app-2step");
+                clipboardResultView.setText(
+                        "Copied " + selected.length() + " chars via 1) Ctrl+A → 2) Ctrl+C!"
+                );
+                clipboardResultView.setVisibility(View.VISIBLE);
+                refreshUiState();
+                return;
+            }
+
+            // Action 3: Alt+V
+            mainHandler.postDelayed(() -> {
+                long now = android.os.SystemClock.uptimeMillis();
+                int meta = KeyEvent.META_ALT_ON | KeyEvent.META_ALT_LEFT_ON;
+                dispatchKeyEvent(new KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_V, 0, meta));
+                dispatchKeyEvent(new KeyEvent(now, now + 5, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_V, 0, meta));
+
+                MacroPrefs.recordExecution(MainActivity.this, "in-app-3step");
+                clipboardResultView.setText(
+                        "Executed all 3 steps: 1) Ctrl+A → 2) Ctrl+C (" + selected.length() + " chars) → 3) Alt+V!"
+                );
+                clipboardResultView.setVisibility(View.VISIBLE);
+                refreshUiState();
+            }, Math.max(0, delay));
         }, Math.max(0, delay));
     }
 
@@ -173,17 +204,23 @@ public class MainActivity extends Activity {
         boolean accEnabled = F4MacroAccessibilityService.isRunning()
                 || MacroPrefs.isAccessibilityServiceEnabled(this);
         boolean masterOn = MacroPrefs.isEnabled(this);
+        boolean altVOn = MacroPrefs.isEnableAltV(this);
         int delay = MacroPrefs.getStepDelayMs(this);
         String trigger = MacroPrefs.formatTriggerLabel(this);
         int runs = MacroPrefs.getRunCount(this);
 
         masterSwitch.setChecked(masterOn);
+        if (altVSwitch != null) {
+            altVSwitch.setChecked(altVOn);
+        }
         toastSwitch.setChecked(MacroPrefs.isToastFeedback(this));
         delaySeekBar.setProgress(delay);
         delayValueView.setText(delay + " ms");
         triggerBadgeView.setText(trigger);
         pipelineSummaryView.setText(
-                "Press [" + trigger + "]  →  1. Ctrl+A (Select All)  →  " + delay + "ms  →  2. Ctrl+C (Copy)"
+                altVOn
+                        ? "Press [" + trigger + "]  →  1. Ctrl+A  →  2. Ctrl+C  →  3. Alt+V  (" + delay + "ms)"
+                        : "Press [" + trigger + "]  →  1. Ctrl+A  →  2. Ctrl+C  (" + delay + "ms)"
         );
         runStatsView.setText("Total executions: " + runs);
 
@@ -553,6 +590,32 @@ public class MainActivity extends Activity {
         });
         settingsCard.addView(delaySeekBar);
 
+        // Step 3 Alt+V toggle row
+        LinearLayout altVRow = new LinearLayout(this);
+        altVRow.setOrientation(LinearLayout.HORIZONTAL);
+        altVRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams altVLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        altVLp.topMargin = dp(14);
+        altVRow.setLayoutParams(altVLp);
+
+        TextView altVLabel = new TextView(this);
+        altVLabel.setText("Step 3: Automatically perform Alt+V after Ctrl+C");
+        altVLabel.setTextColor(Color.parseColor("#0F172A"));
+        altVLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        altVLabel.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        altVRow.addView(altVLabel);
+
+        altVSwitch = new Switch(this);
+        altVSwitch.setChecked(MacroPrefs.isEnableAltV(this));
+        altVSwitch.setOnCheckedChangeListener((btn, isChecked) -> {
+            MacroPrefs.setEnableAltV(MainActivity.this, isChecked);
+            refreshUiState();
+        });
+        altVRow.addView(altVSwitch);
+        settingsCard.addView(altVRow);
+
         // Toast toggle row
         LinearLayout toastRow = new LinearLayout(this);
         toastRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -564,7 +627,7 @@ public class MainActivity extends Activity {
         toastRow.setLayoutParams(tstLp);
 
         TextView toastLabel = new TextView(this);
-        toastLabel.setText("Show confirmation toast when F4 copies text");
+        toastLabel.setText("Show confirmation toast when F4 runs sequence");
         toastLabel.setTextColor(Color.parseColor("#0F172A"));
         toastLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         toastLabel.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));

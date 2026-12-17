@@ -2,6 +2,7 @@ const masterToggle = document.getElementById('masterToggle');
 const statusBadge = document.getElementById('statusBadge');
 const heroKeycap = document.getElementById('heroKeycap');
 const pipeKey = document.getElementById('pipeKey');
+const pipeAltV = document.getElementById('pipeAltV');
 const pipeDelay = document.getElementById('pipeDelay');
 const sandboxTriggerName = document.getElementById('sandboxTriggerName');
 const currentTriggerBadge = document.getElementById('currentTriggerBadge');
@@ -14,12 +15,14 @@ const recordKeyBtn = document.getElementById('recordKeyBtn');
 const resetF4Btn = document.getElementById('resetF4Btn');
 const dashboardDelayRange = document.getElementById('dashboardDelayRange');
 const dashboardDelayValue = document.getElementById('dashboardDelayValue');
+const enableAltVDashboardToggle = document.getElementById('enableAltVDashboardToggle');
 const badgeFeedbackToggle = document.getElementById('badgeFeedbackToggle');
 const forceNativeDashboardToggle = document.getElementById('forceNativeDashboardToggle');
 const copyKeyboardSettingsUrlBtn = document.getElementById('copyKeyboardSettingsUrlBtn');
 const copyPathBanner = document.getElementById('copyPathBanner');
 
 let isRecordingKey = false;
+let lastCopyObservedAt = 0;
 
 function formatTrigger(settings) {
   const parts = [];
@@ -36,12 +39,19 @@ function showToast(el, text) {
   clearTimeout(el._hideTimer);
   el._hideTimer = setTimeout(() => {
     el.classList.remove('visible');
-  }, 3600);
+  }, 4200);
 }
 
 function render(state) {
   const { settings, stats } = state;
+  const altVOn = settings.enableAltV !== false;
   masterToggle.checked = Boolean(settings.enabled);
+  if (enableAltVDashboardToggle) {
+    enableAltVDashboardToggle.checked = altVOn;
+  }
+  if (pipeAltV) {
+    pipeAltV.style.opacity = altVOn ? '1' : '0.4';
+  }
   badgeFeedbackToggle.checked = Boolean(settings.badgeFeedback);
   if (forceNativeDashboardToggle) {
     forceNativeDashboardToggle.checked = Boolean(settings.forceNativeKeystrokes);
@@ -62,7 +72,7 @@ function render(state) {
 
   if (settings.enabled) {
     statusBadge.className = 'status-pill ok';
-    statusBadge.textContent = settings.forceNativeKeystrokes ? 'Native Keystrokes Mode' : 'Active — All Apps';
+    statusBadge.textContent = settings.forceNativeKeystrokes ? 'Native 3-Step Mode' : 'Active — All Apps';
   } else {
     statusBadge.className = 'status-pill warn';
     statusBadge.textContent = 'Paused';
@@ -85,6 +95,10 @@ function updateSettings(partial) {
 
 masterToggle.addEventListener('change', () => {
   updateSettings({ enabled: masterToggle.checked });
+});
+
+enableAltVDashboardToggle?.addEventListener('change', () => {
+  updateSettings({ enableAltV: enableAltVDashboardToggle.checked });
 });
 
 badgeFeedbackToggle.addEventListener('change', () => {
@@ -130,13 +144,30 @@ window.addEventListener(
       return;
     }
 
-    lastKeyInspector.textContent = `key="${e.key}" code="${e.code}"`;
+    const mods = [];
+    if (e.ctrlKey) mods.push('Ctrl');
+    if (e.altKey) mods.push('Alt');
+    if (e.shiftKey) mods.push('Shift');
+    const prefix = mods.length ? `${mods.join('+')}+` : '';
+    lastKeyInspector.textContent = `${prefix}${e.key} (code="${e.code}")`;
+
+    if (e.altKey && (e.code === 'KeyV' || e.key.toLowerCase() === 'v')) {
+      const hadCopy = Date.now() - lastCopyObservedAt < 1000;
+      showToast(
+        sandboxToast,
+        hadCopy
+          ? 'All 3 steps succeeded! 1) Ctrl+A (Selected All) → 2) Ctrl+C (Copied) → 3) Alt+V fired!'
+          : 'Step 3 Alt+V detected!'
+      );
+      setTimeout(refresh, 100);
+    }
   },
   true
 );
 
 sandboxTextarea.addEventListener('copy', () => {
-  showToast(sandboxToast, 'Success! Action 1 (Select All) + Action 2 (Copy) copied all text to clipboard.');
+  lastCopyObservedAt = Date.now();
+  showToast(sandboxToast, 'Step 1 (Ctrl+A) + Step 2 (Ctrl+C) copied text — firing Step 3 (Alt+V)…');
   setTimeout(refresh, 120);
 });
 

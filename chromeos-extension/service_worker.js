@@ -1,9 +1,12 @@
 /**
- * F4 Select All & Copy — All-Apps Background Service Worker (v1.2.0)
+ * F4 Select, Copy & Alt+V — All-Apps Background Service Worker (v1.3.0)
  *
- * Works across ALL Chrome tabs, standalone ChromeOS Web Apps / PWAs (including CDK CRM),
- * popup windows, nested/sandboxed iframes, closed Shadow DOM, and Canvas/Citrix apps—
- * regardless of which keyboard layout is active.
+ * Pressing F4 executes three actions in sequence across all Chrome tabs, standalone
+ * ChromeOS Web Apps / PWAs (including CDK CRM), nested/sandboxed iframes, closed
+ * Shadow DOM, and Canvas/Citrix apps—regardless of which keyboard layout is active:
+ *   1. Ctrl + A (Select All)
+ *   2. Ctrl + C (Copy)
+ *   3. Alt  + V (Third Action)
  */
 
 const DEFAULT_SETTINGS = Object.freeze({
@@ -14,6 +17,7 @@ const DEFAULT_SETTINGS = Object.freeze({
   requireAlt: false,
   requireShift: false,
   stepDelayMs: 40,
+  enableAltV: true,
   badgeFeedback: true,
   allowInPasswordFields: false,
   forceNativeKeystrokes: false
@@ -84,36 +88,28 @@ async function injectIntoTab(tabId, frameIds = null) {
       files: ['page_hook.js'],
       world: 'MAIN'
     });
-  } catch (_) {
-    // Ignore restricted frames
-  }
+  } catch (_) {}
 
   try {
     await chrome.scripting.executeScript({
       target,
       files: ['content_script.js']
     });
-  } catch (_) {
-    // Ignore restricted frames
-  }
+  } catch (_) {}
 }
 
 async function injectIntoAllOpenWindows() {
   if (!chrome.tabs?.query) return;
   try {
-    // Queries all open browser tabs AND standalone ChromeOS App / PWA / Popup windows
     const tabs = await chrome.tabs.query({});
     for (const tab of tabs) {
       if (tab.id && (!tab.url || isInjectableUrl(tab.url))) {
         await injectIntoTab(tab.id);
       }
     }
-  } catch (_) {
-    // Ignore
-  }
+  } catch (_) {}
 }
 
-// Inject immediately whenever service worker wakes up so already-open apps like CDK CRM work right away
 void injectIntoAllOpenWindows();
 
 chrome.runtime.onInstalled.addListener(async (details) => {
@@ -132,7 +128,6 @@ chrome.runtime.onStartup?.addListener(async () => {
   await injectIntoAllOpenWindows();
 });
 
-// Ensure standalone PWA / App windows (e.g. CDK CRM) are always injected on focus or tab switch
 chrome.tabs?.onActivated?.addListener(({ tabId }) => {
   void injectIntoTab(tabId);
 });
@@ -170,9 +165,9 @@ function updateActionBadge(temporaryText = null) {
   }
 }
 
-function flashCopiedBadge() {
+function flashDoneBadge() {
   if (!settings.badgeFeedback || !chrome.action) return;
-  updateActionBadge('COPY');
+  updateActionBadge('DONE');
   setTimeout(() => {
     updateActionBadge();
   }, 950);
@@ -185,7 +180,7 @@ async function recordExecution(engineName) {
     lastTriggeredAt: Date.now(),
     lastEngine: engineName
   };
-  flashCopiedBadge();
+  flashDoneBadge();
   try {
     await chrome.storage.local.set({ stats });
   } catch (err) {
@@ -280,15 +275,79 @@ function detachDebugger(target) {
 }
 
 /**
- * Dispatches true browser-process C++ RenderWidgetHost key events and Blink editing commands:
- *   Action 1: Ctrl+A (commands: ['selectAll'])
- *   Delay:    settings.stepDelayMs (default 40ms)
- *   Action 2: Ctrl+C (commands: ['copy'])
- *
- * Works inside CDK CRM, Citrix Workspace Web, Google Docs canvas, cross-origin iframes,
- * closed Shadow DOM components, PDF viewers, and standalone ChromeOS PWA windows.
+ * Helper to dispatch native C++ Alt+V (`modifiers: 1` = `kAltKey` in Chromium InputHandler)
+ * onto an already-attached CDP target. Triggers `isTrusted: true` Alt+V keydown/keyup AND
+ * native Blink `accesskey="v"` activation inside the focused frame.
  */
-async function executeNativeBrowserCtrlACtrlC(tabId, delayMs) {
+async function dispatchNativeAltV(target) {
+  await sendCdpCommand(target, 'Input.dispatchKeyEvent', {
+    type: 'rawKeyDown',
+    modifiers: 1,
+    key: 'Alt',
+    code: 'AltLeft',
+    windowsVirtualKeyCode: 18,
+    nativeVirtualKeyCode: 18
+  });
+  await sendCdpCommand(target, 'Input.dispatchKeyEvent', {
+    type: 'rawKeyDown',
+    modifiers: 1,
+    key: 'v',
+    code: 'KeyV',
+    windowsVirtualKeyCode: 86,
+    nativeVirtualKeyCode: 86
+  });
+  await sendCdpCommand(target, 'Input.dispatchKeyEvent', {
+    type: 'keyUp',
+    modifiers: 1,
+    key: 'v',
+    code: 'KeyV',
+    windowsVirtualKeyCode: 86,
+    nativeVirtualKeyCode: 86
+  });
+  await sendCdpCommand(target, 'Input.dispatchKeyEvent', {
+    type: 'keyUp',
+    modifiers: 0,
+    key: 'Alt',
+    code: 'AltLeft',
+    windowsVirtualKeyCode: 18,
+    nativeVirtualKeyCode: 18
+  });
+}
+
+/**
+ * Dispatches ONLY Step 3 (Native C++ Alt+V) after DOM + Offscreen already completed
+ * Step 1 (Ctrl+A) and Step 2 (Ctrl+C).
+ */
+async function executeNativeAltVOnly(tabId) {
+  if (!tabId || !chrome.debugger) return false;
+  if (!settings.enableAltV) return true;
+  if (activeDebuggerTabs.has(tabId)) return false;
+
+  activeDebuggerTabs.add(tabId);
+  const target = { tabId };
+
+  try {
+    await attachDebugger(target);
+    await dispatchNativeAltV(target);
+    return true;
+  } catch (err) {
+    console.warn('[F4 Macro] Native Alt+V CDP dispatch failed (will use in-frame fallback):', err);
+    return false;
+  } finally {
+    await detachDebugger(target);
+    activeDebuggerTabs.delete(tabId);
+  }
+}
+
+/**
+ * Dispatches the full 3-step sequence via browser-process C++ RenderWidgetHost Input.dispatchKeyEvent:
+ *   Action 1: Ctrl + A (`selectAll`)
+ *   Delay:    settings.stepDelayMs (default 40ms)
+ *   Action 2: Ctrl + C (`copy`)
+ *   Delay:    settings.stepDelayMs (default 40ms)
+ *   Action 3: Alt  + V
+ */
+async function executeNativeFullSequence(tabId, delayMs) {
   if (!tabId || !chrome.debugger) return false;
   if (activeDebuggerTabs.has(tabId)) return false;
 
@@ -372,10 +431,18 @@ async function executeNativeBrowserCtrlACtrlC(tabId, delayMs) {
       nativeVirtualKeyCode: 17
     });
 
-    await recordExecution('native-browser-keystrokes');
+    // Action 3: Native Alt + V
+    if (settings.enableAltV) {
+      if (delayMs > 0) {
+        await sleep(delayMs);
+      }
+      await dispatchNativeAltV(target);
+    }
+
+    await recordExecution('native-browser-sequence');
     return true;
   } catch (err) {
-    console.warn('[F4 Macro] Native CDP key dispatch failed:', err);
+    console.warn('[F4 Macro] Native CDP full sequence failed:', err);
     return false;
   } finally {
     await detachDebugger(target);
@@ -420,19 +487,27 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     case 'COPY_VIA_OFFSCREEN': {
       initPromise.then(async () => {
         const ok = await writeClipboardViaOffscreen(message.text || '');
-        if (ok) {
-          await recordExecution('offscreen-clipboard');
-        }
+        sendResponse({ ok });
+      });
+      return true;
+    }
+
+    case 'EXECUTE_NATIVE_ALT_V': {
+      initPromise.then(async () => {
+        const tabId = sender?.tab?.id || message.tabId;
+        const ok = await executeNativeAltVOnly(tabId);
+        await recordExecution(ok ? 'dom+native-alt-v' : 'dom+synthetic-alt-v');
         sendResponse({ ok, stats });
       });
       return true;
     }
 
+    case 'EXECUTE_NATIVE_FULL_SEQUENCE':
     case 'EXECUTE_NATIVE_CTRL_A_CTRL_C': {
       initPromise.then(async () => {
         const tabId = sender?.tab?.id || message.tabId;
         const delayMs = Number(message.stepDelayMs ?? settings.stepDelayMs ?? 40);
-        const ok = await executeNativeBrowserCtrlACtrlC(tabId, delayMs);
+        const ok = await executeNativeFullSequence(tabId, delayMs);
         sendResponse({ ok, stats });
       });
       return true;

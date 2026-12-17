@@ -118,31 +118,84 @@ public class F4MacroAccessibilityService extends AccessibilityService {
 
         // Action 2: Ctrl+C (Copy after configured sequence pause)
         mainHandler.postDelayed(() -> {
-            try {
-                heldNode.refresh();
-                boolean copiedByAction = heldNode.performAction(AccessibilityNodeInfo.ACTION_COPY);
+            heldNode.refresh();
+            boolean copiedByAction = heldNode.performAction(AccessibilityNodeInfo.ACTION_COPY);
 
-                // Fallback for custom Compose/WebView nodes that expose text without ACTION_COPY
-                if (!copiedByAction && !heldNode.isPassword() && !snapshotText.isEmpty()) {
-                    ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-                    if (cm != null) {
-                        cm.setPrimaryClip(ClipData.newPlainText("F4 Select & Copy", snapshotText));
-                        copiedByAction = true;
-                    }
+            // Fallback for custom Compose/WebView nodes that expose text without ACTION_COPY
+            if (!copiedByAction && !heldNode.isPassword() && !snapshotText.isEmpty()) {
+                ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                if (cm != null) {
+                    cm.setPrimaryClip(ClipData.newPlainText("F4 Select & Copy", snapshotText));
+                    copiedByAction = true;
                 }
-
-                MacroPrefs.recordExecution(F4MacroAccessibilityService.this, "android-accessibility");
-
-                if (MacroPrefs.isToastFeedback(F4MacroAccessibilityService.this)) {
-                    String msg = copiedByAction
-                            ? "F4 → Selected All & Copied (" + snapshotText.length() + " chars)"
-                            : "F4 → Selected All";
-                    Toast.makeText(F4MacroAccessibilityService.this, msg, Toast.LENGTH_SHORT).show();
-                }
-            } finally {
-                isRunningSequence = false;
             }
+
+            final boolean didCopy = copiedByAction;
+            final boolean runAltV = MacroPrefs.isEnableAltV(F4MacroAccessibilityService.this);
+
+            if (!runAltV) {
+                finishSequence(didCopy, false, snapshotText.length());
+                return;
+            }
+
+            // Action 3: Alt+V after configured sequence pause
+            mainHandler.postDelayed(() -> {
+                try {
+                    triggerAltVAction();
+                    finishSequence(didCopy, true, snapshotText.length());
+                } finally {
+                    isRunningSequence = false;
+                }
+            }, Math.max(0, delayMs));
         }, Math.max(0, delayMs));
+    }
+
+    private void finishSequence(boolean didCopy, boolean didAltV, int charCount) {
+        try {
+            MacroPrefs.recordExecution(this, didAltV ? "android-3step" : "android-2step");
+            if (MacroPrefs.isToastFeedback(this)) {
+                String msg;
+                if (didCopy && didAltV) {
+                    msg = "F4 → Ctrl+A, Ctrl+C (" + charCount + " chars) & Alt+V";
+                } else if (didCopy) {
+                    msg = "F4 → Selected All & Copied (" + charCount + " chars)";
+                } else {
+                    msg = didAltV ? "F4 → Selected All & Alt+V" : "F4 → Selected All";
+                }
+                Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
+            }
+        } finally {
+            isRunningSequence = false;
+        }
+    }
+
+    private void triggerAltVAction() {
+        // 1. Activate any clickable UI control advertising an Alt+V / accesskey="v" shortcut in the active window
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (root != null) {
+            clickAltVShortcutNode(root);
+        }
+        // 2. Notify internal/listening views (including MainActivity live test window)
+        android.content.Intent altVIntent = new android.content.Intent(MacroPrefs.ACTION_ALT_V_TRIGGERED);
+        altVIntent.setPackage(getPackageName());
+        sendBroadcast(altVIntent);
+    }
+
+    private boolean clickAltVShortcutNode(AccessibilityNodeInfo node) {
+        if (node == null) return false;
+        CharSequence desc = node.getContentDescription();
+        CharSequence tip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P ? node.getTooltipText() : null;
+        String combined = ((desc != null ? desc.toString() : "") + " " + (tip != null ? tip.toString() : "")).toLowerCase();
+        if ((combined.contains("alt+v") || combined.contains("alt + v")) && node.isClickable()) {
+            return node.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+        }
+        int count = node.getChildCount();
+        for (int i = 0; i < count; i++) {
+            if (clickAltVShortcutNode(node.getChild(i))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static CharSequence extractActualText(AccessibilityNodeInfo node) {

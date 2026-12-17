@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>F4 Select All &amp; Copy</title>
+  <title>F4 → Ctrl+A → Ctrl+C → Alt+V</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body class="popup-body">
@@ -11,8 +11,8 @@
     <div class="brand">
       <span id="triggerKeycap" class="keycap keycap-primary">F4</span>
       <div>
-        <div style="font-weight: 700; font-size: 14px;">Select All &amp; Copy</div>
-        <div class="muted" style="font-size: 11.5px;">All-Apps &amp; CDK CRM Engine v1.2</div>
+        <div style="font-weight: 700; font-size: 13.5px;">Select, Copy &amp; Alt+V</div>
+        <div class="muted" style="font-size: 11.5px;">All-Apps &amp; CDK CRM Engine v1.3</div>
       </div>
     </div>
     <label class="switch" title="Enable or pause macro">
@@ -21,7 +21,7 @@
     </label>
   </div>
 
-  <div class="pipeline">
+  <div class="pipeline" style="padding: 10px 10px; gap: 5px;">
     <div class="pipeline-step">
       <span id="pipeTrigger" class="keycap">F4</span>
       <span class="pipeline-label">Press</span>
@@ -29,12 +29,17 @@
     <span class="arrow">→</span>
     <div class="pipeline-step">
       <span class="keycap">Ctrl+A</span>
-      <span class="pipeline-label">1. Select All</span>
+      <span class="pipeline-label">1. Select</span>
     </div>
     <span class="arrow">→</span>
     <div class="pipeline-step">
       <span class="keycap">Ctrl+C</span>
       <span class="pipeline-label">2. Copy</span>
+    </div>
+    <span class="arrow">→</span>
+    <div class="pipeline-step">
+      <span id="pipeAltV" class="keycap">Alt+V</span>
+      <span class="pipeline-label">3. Alt+V</span>
     </div>
   </div>
 
@@ -44,17 +49,28 @@
       <span id="statusPill" class="status-pill ok">Active — All Apps</span>
     </div>
     <div id="statusHelp" class="muted" style="font-size: 11.5px;">
-      Covers Chrome tabs, PWAs (CDK CRM), nested iframes, Shadow DOM, and Citrix/Canvas—with any active keyboard.
+      Runs <code>Ctrl+A</code> → <code>Ctrl+C</code> → <code>Alt+V</code> across Chrome, PWAs (CDK CRM), iframes, and Citrix/Canvas.
     </div>
   </div>
 
   <div class="card" style="padding: 10px 14px; margin-bottom: 10px;">
     <div class="setting-row" style="padding: 6px 0;">
       <div>
-        <div class="setting-title" style="font-size: 12.5px;">Force Native Keystrokes</div>
-        <div class="setting-desc">Always inject OS/Browser-level <code>Ctrl+A</code> &amp; <code>Ctrl+C</code></div>
+        <div class="setting-title" style="font-size: 12.5px;">Step 3: Run <code>Alt+V</code> After Copy</div>
+        <div class="setting-desc">Automatically fires <code>Alt+V</code> after <code>Ctrl+C</code></div>
       </div>
-      <label class="switch" title="Always use native browser C++ Input.dispatchKeyEvent">
+      <label class="switch">
+        <input type="checkbox" id="enableAltVToggle" checked />
+        <span class="slider"></span>
+      </label>
+    </div>
+
+    <div class="setting-row" style="padding: 6px 0;">
+      <div>
+        <div class="setting-title" style="font-size: 12.5px;">Force Native Keystrokes</div>
+        <div class="setting-desc">Inject low-level browser events for all 3 steps</div>
+      </div>
+      <label class="switch">
         <input type="checkbox" id="forceNativeToggle" />
         <span class="slider"></span>
       </label>
@@ -62,8 +78,8 @@
 
     <div class="setting-row" style="padding: 6px 0; border: none;">
       <div>
-        <div class="setting-title" style="font-size: 12.5px;">Sequence Delay</div>
-        <div class="setting-desc">Pause between Ctrl+A and Ctrl+C</div>
+        <div class="setting-title" style="font-size: 12.5px;">Step Pause</div>
+        <div class="setting-desc">Delay between actions</div>
       </div>
       <div style="display: flex; align-items: center; gap: 6px;">
         <input type="range" id="delayRange" min="0" max="200" step="10" value="40" style="width: 86px;" />

@@ -11,8 +11,10 @@ import android.view.KeyEvent;
 public final class MacroPrefs {
     public static final String PREFS_NAME = "f4_select_copy_prefs";
     public static final String ACTION_STATE_UPDATED = "com.lenovobook.f4selectcopy.ACTION_STATE_UPDATED";
+    public static final String ACTION_ALT_V_TRIGGERED = "com.lenovobook.f4selectcopy.ACTION_ALT_V_TRIGGERED";
 
     private static final String KEY_ENABLED = "enabled";
+    private static final String KEY_ENABLE_ALT_V = "enable_alt_v";
     private static final String KEY_TRIGGER_KEYCODE = "trigger_keycode";
     private static final String KEY_REQUIRE_CTRL = "require_ctrl";
     private static final String KEY_REQUIRE_ALT = "require_alt";
@@ -45,6 +47,15 @@ public final class MacroPrefs {
 
     public static void setEnabled(Context ctx, boolean enabled) {
         prefs(ctx).edit().putBoolean(KEY_ENABLED, enabled).apply();
+        notifyStateUpdated(ctx);
+    }
+
+    public static boolean isEnableAltV(Context ctx) {
+        return prefs(ctx).getBoolean(KEY_ENABLE_ALT_V, true);
+    }
+
+    public static void setEnableAltV(Context ctx, boolean enabled) {
+        prefs(ctx).edit().putBoolean(KEY_ENABLE_ALT_V, enabled).apply();
         notifyStateUpdated(ctx);
     }
 

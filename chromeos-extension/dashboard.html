@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>F4 Select All &amp; Copy — Lenovo Chromebook Settings &amp; Live Tester</title>
+  <title>F4 → Ctrl+A → Ctrl+C → Alt+V — Lenovo Chromebook Settings &amp; Live Tester</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -13,14 +13,14 @@
         <div class="brand">
           <span id="heroKeycap" class="keycap keycap-primary" style="font-size: 15px; padding: 6px 14px;">F4</span>
           <div>
-            <h1 style="margin: 0; font-size: 20px;">F4 → Select All &amp; Copy</h1>
+            <h1 style="margin: 0; font-size: 20px;">F4 → Ctrl+A → Ctrl+C → Alt+V</h1>
             <div class="muted" style="font-size: 13px;">
-              Works regardless of which keyboard is active (<code>Ctrl+A</code> followed by <code>Ctrl+C</code>)
+              3-Step All-Apps &amp; CDK CRM Macro — works regardless of which keyboard is active
             </div>
           </div>
         </div>
         <div style="display: flex; align-items: center; gap: 12px;">
-          <span id="statusBadge" class="status-pill ok">Active — Any Keyboard</span>
+          <span id="statusBadge" class="status-pill ok">Active — All Apps</span>
           <label class="switch" title="Master Enable / Pause">
             <input type="checkbox" id="masterToggle" checked />
             <span class="slider"></span>
@@ -28,7 +28,7 @@
         </div>
       </div>
 
-      <div class="pipeline" style="margin-top: 16px; margin-bottom: 4px;">
+      <div class="pipeline" style="margin-top: 16px; margin-bottom: 4px; flex-wrap: wrap;">
         <div class="pipeline-step">
           <span id="pipeKey" class="keycap">F4</span>
           <span class="pipeline-label">Trigger Key</span>
@@ -36,37 +36,42 @@
         <span class="arrow">→</span>
         <div class="pipeline-step">
           <span class="keycap">Ctrl + A</span>
-          <span class="pipeline-label">Action 1: Select All</span>
-        </div>
-        <span class="arrow">→</span>
-        <div class="pipeline-step">
-          <span id="pipeDelay" class="keycap">40ms</span>
-          <span class="pipeline-label">Sequence Pause</span>
+          <span class="pipeline-label">1. Select All</span>
         </div>
         <span class="arrow">→</span>
         <div class="pipeline-step">
           <span class="keycap">Ctrl + C</span>
-          <span class="pipeline-label">Action 2: Copy</span>
+          <span class="pipeline-label">2. Copy</span>
+        </div>
+        <span class="arrow">→</span>
+        <div class="pipeline-step">
+          <span id="pipeAltV" class="keycap">Alt + V</span>
+          <span class="pipeline-label">3. Alt+V</span>
+        </div>
+        <span class="arrow">·</span>
+        <div class="pipeline-step">
+          <span id="pipeDelay" class="keycap">40ms</span>
+          <span class="pipeline-label">Step Pause</span>
         </div>
       </div>
     </div>
 
     <div class="grid-2">
-      <!-- Left: Zero-Keyboard-Selection Info -->
+      <!-- Left: All-Apps & Zero-Keyboard-Selection Info -->
       <div class="card">
-        <h2 style="margin-top: 0; font-size: 16px;">Works With Any Active Keyboard</h2>
+        <h2 style="margin-top: 0; font-size: 16px;">Works Across All Apps &amp; Keyboards</h2>
         <p class="muted" style="font-size: 13px; margin-top: 4px;">
-          You do <strong>not</strong> need to select or switch to any custom keyboard or input method. Keep your standard US, International, or language keyboard active!
+          Keep your normal US, UK, or international keyboard active—no custom keyboard selection needed!
         </p>
         <ul class="checklist" style="font-size: 13px;">
           <li>
-            <strong>Chrome &amp; Web Apps:</strong> Active automatically across all open and new tabs, text boxes, rich editors, and Google Docs.
+            <strong>3-Step Sequence:</strong> Pressing <code>F4</code> runs <strong>1) <code>Ctrl+A</code></strong> (Select All) → <strong>2) <code>Ctrl+C</code></strong> (Copy) → <strong>3) <code>Alt+V</code></strong> automatically.
           </li>
           <li>
-            <strong>Android Apps on Chromebook:</strong> Install the companion <code>f4-select-copy.apk</code> and turn on <strong>F4 Select &amp; Copy Macro</strong> once in <em>Accessibility Settings</em> (also works regardless of which keyboard is active).
+            <strong>CDK CRM, PWAs &amp; Enterprise Apps:</strong> Hooks nested/rewritten CRM iframes, closed Shadow DOM components, sandboxed clipboards, and Citrix/Canvas windows.
           </li>
           <li>
-            <strong>Lenovo Chromebook Top-Row Tip:</strong> To make the 4th top-row key send <code>F4</code> in one tap instead of Fullscreen, turn ON <strong>“Treat top-row keys as function keys”</strong> in ChromeOS Keyboard Settings (or press <strong>Launcher/Search + 4th top-row key</strong>).
+            <strong>Lenovo Chromebook Top-Row Tip:</strong> Enable <strong>“Treat top-row keys as function keys”</strong> in ChromeOS Keyboard Settings so pressing the 4th top-row key sends <code>F4</code> in one tap (or press <strong>Launcher/Search + 4th top-row key</strong>).
           </li>
         </ul>
         <div style="display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px;">
@@ -80,15 +85,16 @@
       <!-- Right: Live Sandbox & Key Detector -->
       <div class="card">
         <div class="header-row" style="margin-bottom: 8px;">
-          <h2 style="margin: 0; font-size: 16px;">Live Test Text Window</h2>
+          <h2 style="margin: 0; font-size: 16px;">Live 3-Step Test Window</h2>
           <span class="muted" style="font-size: 12px;">Triggered: <strong id="totalRuns">0</strong>x</span>
         </div>
         <p class="muted" style="font-size: 12.5px; margin-top: 0;">
-          Click inside the box below, type anything with any keyboard layout, and press <strong id="sandboxTriggerName">F4</strong>:
+          Click inside the box below and press <strong id="sandboxTriggerName">F4</strong> to test <code>Ctrl+A</code> → <code>Ctrl+C</code> → <code>Alt+V</code>:
         </p>
         <textarea id="sandboxTextarea" class="sandbox-input">Click anywhere inside this text window on your Lenovo Chromebook and press F4!
-Action 1 (Ctrl+A) selects every line in this active window.
-Action 2 (Ctrl+C) copies it straight to your Chromebook clipboard—regardless of which keyboard is active.</textarea>
+1. Ctrl+A selects all text in this active window.
+2. Ctrl+C copies it straight to your Chromebook clipboard.
+3. Alt+V fires automatically right after Ctrl+C.</textarea>
 
         <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-top: 10px;">
           <div class="muted" style="font-size: 12px;">
@@ -122,9 +128,22 @@ Action 2 (Ctrl+C) copies it straight to your Chromebook clipboard—regardless o
 
       <div class="setting-row">
         <div>
-          <div class="setting-title">Delay Between <code>Ctrl+A</code> and <code>Ctrl+C</code></div>
+          <div class="setting-title">Action 3: Automatically Run <code>Alt+V</code> After <code>Ctrl+C</code></div>
           <div class="setting-desc">
-            A 30–50ms pause lets rich editors (Google Docs, Word Online) finish selecting all text before copying.
+            Dispatches native <code>Alt+V</code> right after <code>Ctrl+C</code> completes.
+          </div>
+        </div>
+        <label class="switch">
+          <input type="checkbox" id="enableAltVDashboardToggle" checked />
+          <span class="slider"></span>
+        </label>
+      </div>
+
+      <div class="setting-row">
+        <div>
+          <div class="setting-title">Pause Between Sequence Steps</div>
+          <div class="setting-desc">
+            Delay between <code>Ctrl+A</code>, <code>Ctrl+C</code>, and <code>Alt+V</code> (default 40ms).
           </div>
         </div>
         <div style="display: flex; align-items: center; gap: 10px;">
@@ -135,9 +154,9 @@ Action 2 (Ctrl+C) copies it straight to your Chromebook clipboard—regardless o
 
       <div class="setting-row">
         <div>
-          <div class="setting-title">Force Native Browser Keystrokes (<code>Ctrl+A</code> → <code>Ctrl+C</code>)</div>
+          <div class="setting-title">Force Native Browser Keystrokes (<code>Ctrl+A</code> → <code>Ctrl+C</code> → <code>Alt+V</code>)</div>
           <div class="setting-desc">
-            Always inject low-level browser <code>Input.dispatchKeyEvent</code> keystrokes &amp; commands (automatically used for Citrix, Canvas, cross-origin CRM iframes, and Google Docs).
+            Always inject low-level browser <code>Input.dispatchKeyEvent</code> events for all 3 steps.
           </div>
         </div>
         <label class="switch">
@@ -148,8 +167,8 @@ Action 2 (Ctrl+C) copies it straight to your Chromebook clipboard—regardless o
 
       <div class="setting-row">
         <div>
-          <div class="setting-title">Toolbar “COPY” Badge Flash</div>
-          <div class="setting-desc">Briefly flash a green <code>COPY</code> badge on the extension icon when triggered.</div>
+          <div class="setting-title">Toolbar “DONE” Badge Flash</div>
+          <div class="setting-desc">Briefly flash a green <code>DONE</code> badge on the extension icon when triggered.</div>
         </div>
         <label class="switch">
           <input type="checkbox" id="badgeFeedbackToggle" checked />

@@ -1,4 +1,5 @@
 const enabledToggle = document.getElementById('enabledToggle');
+const enableAltVToggle = document.getElementById('enableAltVToggle');
 const forceNativeToggle = document.getElementById('forceNativeToggle');
 const delayRange = document.getElementById('delayRange');
 const delayLabel = document.getElementById('delayLabel');
@@ -8,6 +9,7 @@ const runCountEl = document.getElementById('runCount');
 const lastRunText = document.getElementById('lastRunText');
 const triggerKeycap = document.getElementById('triggerKeycap');
 const pipeTrigger = document.getElementById('pipeTrigger');
+const pipeAltV = document.getElementById('pipeAltV');
 const reinjectBtn = document.getElementById('reinjectBtn');
 const openDashboardBtn = document.getElementById('openDashboardBtn');
 
@@ -22,7 +24,9 @@ function formatTrigger(settings) {
 
 function renderState(state) {
   const { settings, stats } = state;
+  const altVOn = settings.enableAltV !== false;
   enabledToggle.checked = Boolean(settings.enabled);
+  enableAltVToggle.checked = altVOn;
   forceNativeToggle.checked = Boolean(settings.forceNativeKeystrokes);
   delayRange.value = Number(settings.stepDelayMs ?? 40);
   delayLabel.textContent = `${delayRange.value}ms`;
@@ -30,6 +34,7 @@ function renderState(state) {
   const trig = formatTrigger(settings);
   triggerKeycap.textContent = trig;
   pipeTrigger.textContent = trig;
+  pipeAltV.style.opacity = altVOn ? '1' : '0.4';
 
   runCountEl.textContent = String(stats.runCount || 0);
   if (stats.lastTriggeredAt) {
@@ -41,14 +46,14 @@ function renderState(state) {
 
   if (settings.enabled) {
     statusPill.className = 'status-pill ok';
-    statusPill.textContent = settings.forceNativeKeystrokes ? 'Native Keystrokes' : 'Active — All Apps';
-    statusHelp.textContent = settings.forceNativeKeystrokes
-      ? 'Dispatches native browser Ctrl+A then Ctrl+C directly into every app, iframe, and Citrix/CRM window.'
-      : 'Covers Chrome, PWAs (CDK CRM), dynamic iframes, Shadow DOM, and Citrix/Canvas—with any active keyboard.';
+    statusPill.textContent = settings.forceNativeKeystrokes ? 'Native 3-Step' : 'Active — All Apps';
+    statusHelp.textContent = altVOn
+      ? 'Runs 1) Ctrl+A → 2) Ctrl+C → 3) Alt+V across Chrome, PWAs (CDK CRM), iframes, and Citrix/Canvas.'
+      : 'Runs 1) Ctrl+A → 2) Ctrl+C across Chrome, PWAs (CDK CRM), iframes, and Citrix/Canvas.';
   } else {
     statusPill.className = 'status-pill warn';
     statusPill.textContent = 'Paused';
-    statusHelp.textContent = 'Turn the switch above back ON to resume F4 → Ctrl+A → Ctrl+C.';
+    statusHelp.textContent = 'Turn the switch above back ON to resume F4 → Ctrl+A → Ctrl+C → Alt+V.';
   }
 }
 
@@ -63,6 +68,13 @@ function refresh() {
 enabledToggle.addEventListener('change', () => {
   chrome.runtime.sendMessage(
     { type: 'UPDATE_SETTINGS', settings: { enabled: enabledToggle.checked } },
+    () => refresh()
+  );
+});
+
+enableAltVToggle.addEventListener('change', () => {
+  chrome.runtime.sendMessage(
+    { type: 'UPDATE_SETTINGS', settings: { enableAltV: enableAltVToggle.checked } },
     () => refresh()
   );
 });

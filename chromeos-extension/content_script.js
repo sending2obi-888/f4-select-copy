@@ -1,16 +1,19 @@
 /**
- * F4 Select All & Copy — All-Apps & Enterprise CRM Content Script (v1.2.0)
+ * F4 Select, Copy & Alt+V — All-Apps & Enterprise CRM Content Script (v1.3.0)
  *
- * Engineered specifically to handle complex enterprise apps & PWAs (including CDK CRM,
- * Elead CRM, Citrix Workspace Web, Google Docs, Salesforce, dynamic `about:blank` /
- * `document.write()` iframes, `<frameset>` frames, closed Shadow DOM Web Components,
- * and sandboxed iframes with strict Clipboard Permissions-Policy).
+ * Pressing F4 sequentially performs:
+ *   1. Action 1: Ctrl + A (Select All in active text window)
+ *   2. Action 2: Ctrl + C (Copy to Chromebook clipboard)
+ *   3. Action 3: Alt  + V (Dispatched natively via browser Input.dispatchKeyEvent,
+ *                          with automatic in-frame KeyboardEvent + accesskey="v" fallback)
  *
- * Works regardless of which keyboard layout is active.
+ * Works across Chrome tabs, standalone ChromeOS Web Apps / PWAs (including CDK CRM),
+ * dynamic `about:blank` / `document.write()` iframes, closed Shadow DOM, and Citrix/Canvas—
+ * regardless of which keyboard layout is active.
  */
 (() => {
-  if (window.__f4SelectCopyV12Installed) return;
-  window.__f4SelectCopyV12Installed = true;
+  if (window.__f4SelectCopyV13Installed) return;
+  window.__f4SelectCopyV13Installed = true;
 
   const DEFAULT_CACHE = {
     enabled: true,
@@ -20,6 +23,7 @@
     requireAlt: false,
     requireShift: false,
     stepDelayMs: 40,
+    enableAltV: true,
     allowInPasswordFields: false,
     forceNativeKeystrokes: false
   };
@@ -51,6 +55,10 @@
     });
   } catch (_) {}
 
+  function sleep(ms) {
+    return new Promise((resolve) => setTimeout(resolve, Math.max(0, ms)));
+  }
+
   function matchesTrigger(e) {
     if (!cachedSettings.enabled) return false;
     if (e.isComposing || e.keyCode === 229 || e.key === 'Process') return false;
@@ -67,7 +75,6 @@
   }
 
   function resolveTargetFromEventAndDom(e, doc) {
-    // 1. Check composedPath()[0] first — penetrates Shadow DOM event targets directly!
     if (typeof e.composedPath === 'function') {
       const path = e.composedPath();
       if (path && path.length > 0 && path[0] instanceof Element) {
@@ -79,7 +86,6 @@
       }
     }
 
-    // 2. Walk activeElement across open ShadowRoots and same-origin iframes/frames
     let cur = (doc || document).activeElement;
     const visited = new Set();
     while (cur && !visited.has(cur)) {
@@ -96,7 +102,6 @@
             continue;
           }
         } catch (_) {
-          // Cross-origin frame holds focus -> return the IFRAME so we escalate to Native C++ Keystrokes!
           return cur;
         }
       }
@@ -130,13 +135,11 @@
     if (!el) return false;
 
     const tag = (el.tagName || '').toUpperCase();
-    // Cross-origin iframe, Citrix/VDI canvas, PDF/Flash/Plugin embed, or Flutter glass pane
     if (tag === 'CANVAS' || tag === 'EMBED' || tag === 'OBJECT' || tag === 'WEBVIEW' || tag === 'FLT-GLASS-PANE') {
       return true;
     }
     if (tag === 'IFRAME' || tag === 'FRAME') {
       try {
-        // If contentDocument is inaccessible, it's a cross-origin iframe holding focus
         if (!el.contentDocument) return true;
       } catch (_) {
         return true;
@@ -178,7 +181,8 @@
       return {
         handled: true,
         text: typeof el.value === 'string' ? el.value : '',
-        doc
+        doc,
+        target: el
       };
     }
 
@@ -198,7 +202,8 @@
       return {
         handled: true,
         text: sel ? sel.toString() : (el.innerText || ''),
-        doc
+        doc,
+        target: el
       };
     }
 
@@ -214,25 +219,17 @@
     }
 
     if (copiedInDoc) {
-      try {
-        chrome.runtime.sendMessage({ type: 'RECORD_MACRO_RUN', engine: 'dom-execCommand' });
-      } catch (_) {}
       return true;
     }
 
     if (typeof text === 'string' && text.length > 0) {
-      // Try async Clipboard API in current context
       if (navigator.clipboard?.writeText) {
         try {
           await navigator.clipboard.writeText(text);
-          chrome.runtime.sendMessage({ type: 'RECORD_MACRO_RUN', engine: 'navigator-clipboard' });
           return true;
-        } catch (_) {
-          // Blocked by CRM iframe Permissions-Policy -> fall through to privileged Offscreen Document!
-        }
+        } catch (_) {}
       }
 
-      // Privileged extension Offscreen Document write (immune to any CRM Permissions-Policy!)
       const offscreenOk = await new Promise((resolve) => {
         try {
           chrome.runtime.sendMessage({ type: 'COPY_VIA_OFFSCREEN', text }, (resp) => {
@@ -248,12 +245,88 @@
     return false;
   }
 
-  function triggerNativeBrowserCtrlACtrlC(delayMs) {
+  /**
+   * Local in-frame Alt+V fallback (used only when chrome.debugger cannot attach, e.g. on
+   * chrome-extension:// pages like dashboard.html). Dispatches Alt+V keydown/keyup AND
+   * activates any HTML [accesskey="v"] element if JS did not call preventDefault().
+   */
+  function dispatchLocalFallbackAltV(doc, targetEl) {
+    const activeDoc = doc || document;
+    const dispatchTarget = targetEl || activeDoc.activeElement || activeDoc.body || activeDoc;
+    const altDownInit = {
+      key: 'Alt',
+      code: 'AltLeft',
+      keyCode: 18,
+      which: 18,
+      altKey: true,
+      bubbles: true,
+      cancelable: true,
+      composed: true
+    };
+    const vDownInit = {
+      key: 'v',
+      code: 'KeyV',
+      keyCode: 86,
+      which: 86,
+      altKey: true,
+      bubbles: true,
+      cancelable: true,
+      composed: true
+    };
+    const vUpInit = { ...vDownInit };
+    const altUpInit = { ...altDownInit, altKey: false };
+
+    let handledByJs = false;
     try {
-      chrome.runtime.sendMessage({
-        type: 'EXECUTE_NATIVE_CTRL_A_CTRL_C',
-        stepDelayMs: delayMs
+      dispatchTarget.dispatchEvent(new KeyboardEvent('keydown', altDownInit));
+      const notCanceled = dispatchTarget.dispatchEvent(new KeyboardEvent('keydown', vDownInit));
+      if (!notCanceled) handledByJs = true;
+      dispatchTarget.dispatchEvent(new KeyboardEvent('keyup', vUpInit));
+      dispatchTarget.dispatchEvent(new KeyboardEvent('keyup', altUpInit));
+    } catch (_) {}
+
+    if (!handledByJs) {
+      try {
+        const accessEl = activeDoc.querySelector('[accesskey="v" i]');
+        if (accessEl && typeof accessEl.click === 'function') {
+          accessEl.click();
+        }
+      } catch (_) {}
+    }
+  }
+
+  function executeStep3AltV(doc, targetEl) {
+    if (!cachedSettings.enableAltV) {
+      try {
+        chrome.runtime.sendMessage({ type: 'RECORD_MACRO_RUN', engine: 'dom-2step' });
+      } catch (_) {}
+      return;
+    }
+
+    try {
+      chrome.runtime.sendMessage({ type: 'EXECUTE_NATIVE_ALT_V' }, (resp) => {
+        if (chrome.runtime?.lastError || !resp?.ok) {
+          dispatchLocalFallbackAltV(doc, targetEl);
+        }
       });
+    } catch (_) {
+      dispatchLocalFallbackAltV(doc, targetEl);
+    }
+  }
+
+  function triggerNativeFullSequence(delayMs, doc, targetEl) {
+    try {
+      chrome.runtime.sendMessage(
+        {
+          type: 'EXECUTE_NATIVE_FULL_SEQUENCE',
+          stepDelayMs: delayMs
+        },
+        (resp) => {
+          if ((chrome.runtime?.lastError || !resp?.ok) && cachedSettings.enableAltV) {
+            dispatchLocalFallbackAltV(doc, targetEl);
+          }
+        }
+      );
     } catch (_) {}
   }
 
@@ -262,6 +335,7 @@
       return;
     }
 
+    // Never intercept our own Step 3 Alt+V or Step 1/2 Ctrl+A / Ctrl+C
     if (!matchesTrigger(e)) {
       return;
     }
@@ -270,7 +344,6 @@
     const isRepeat = e.repeat || suppressedKeyUps.has(token);
     suppressedKeyUps.add(token);
 
-    // Block CDK CRM or browser from reacting to F4
     e.preventDefault();
     e.stopPropagation();
     if (typeof e.stopImmediatePropagation === 'function') {
@@ -285,16 +358,17 @@
     const targetEl = resolveTargetFromEventAndDom(e, ownerDoc);
 
     // Path A: Canvas / Citrix / Google Docs / Cross-origin iframe / Forced Native Mode
+    // Runs all 3 steps (Ctrl+A -> delay -> Ctrl+C -> delay -> Alt+V) natively via C++ Input.dispatchKeyEvent
     if (requiresNativeBrowserKeystrokes(targetEl)) {
-      triggerNativeBrowserCtrlACtrlC(delay);
+      triggerNativeFullSequence(delay, ownerDoc, targetEl);
       return;
     }
 
-    // Path B: Direct <input>, <textarea>, or [contenteditable]
+    // Path B: Step 1 (Ctrl+A / Select All) in <input>, <textarea>, or [contenteditable]
     let step1 = selectAllInStandardControl(targetEl);
     if (step1?.aborted) return;
 
-    // Path C: Closed Shadow DOM Web Component or MAIN-world CRM editor (CKEditor, TinyMCE, Monaco, Ace)
+    // Path C: Step 1 (Ctrl+A / Select All) in Closed Shadow DOM or MAIN-world CRM editor
     if (!step1) {
       const mainRes = requestMainWorldSelection(ownerWin);
       if (mainRes?.isPassword && !cachedSettings.allowInPasswordFields) return;
@@ -302,27 +376,35 @@
         step1 = {
           handled: true,
           text: mainRes.text || '',
-          doc: ownerDoc
+          doc: ownerDoc,
+          target: targetEl
         };
       }
     }
 
-    // If neither standard DOM nor MAIN-world Shadow DOM found a text control (e.g. custom CRM grid,
-    // VDI surface, or static text), escalate directly to Native C++ Browser Ctrl+A -> Ctrl+C!
+    // If no standard or Shadow-DOM text input was found, run full 3-step Native C++ sequence
     if (!step1 || !step1.handled) {
-      triggerNativeBrowserCtrlACtrlC(delay);
+      triggerNativeFullSequence(delay, ownerDoc, targetEl);
       return;
     }
 
+    // Step 2 (Ctrl+C) after delay -> then Step 3 (Alt+V) after delay
     setTimeout(async () => {
       const activeSel = ownerWin.getSelection ? ownerWin.getSelection().toString() : '';
       const textToCopy = step1.text || activeSel;
       const copied = await copyWithGuaranteedFallback(step1.doc, textToCopy);
 
-      // Final safety net: if DOM + Offscreen still had nothing to copy, run Native C++ Ctrl+A -> Ctrl+C
       if (!copied) {
-        triggerNativeBrowserCtrlACtrlC(delay);
+        // Escalate full 3-step sequence (Ctrl+A -> Ctrl+C -> Alt+V) to Native C++
+        triggerNativeFullSequence(delay, step1.doc, step1.target);
+        return;
       }
+
+      // Wait sequence delay, then execute Step 3: Alt + V!
+      if (delay > 0) {
+        await sleep(delay);
+      }
+      executeStep3AltV(step1.doc, step1.target);
     }, delay);
   }
 
@@ -338,15 +420,9 @@
     }
   }
 
-  /**
-   * Hooks a Window and recursively hooks any same-origin `<frame>` / `<iframe>` elements—
-   * crucial for enterprise CRMs like CDK / Elead CRM that rewrite editor iframes via
-   * `document.open(); document.write(...)` after `document_start`.
-   */
   function attachWindowListeners(win) {
     if (!win || hookedWindows.has(win)) return;
     try {
-      // Touch win.document to confirm same-origin access
       void win.document;
     } catch (_) {
       return;
