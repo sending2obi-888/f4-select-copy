@@ -1,0 +1,87 @@
+plugins {
+    id 'com.android.application'
+}
+
+def keystoreFile = file("f4-release-key.jks")
+
+android {
+    namespace 'com.lenovobook.f4selectcopy'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId "com.lenovobook.f4selectcopy"
+        minSdk 26
+        targetSdk 35
+        versionCode 1
+        versionName "1.0.0"
+    }
+
+    signingConfigs {
+        release {
+            if (keystoreFile.exists()) {
+                storeFile keystoreFile
+                storePassword "f4chromebook"
+                keyAlias "f4macro"
+                keyPassword "f4chromebook"
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            if (keystoreFile.exists()) {
+                signingConfig signingConfigs.release
+            }
+        }
+        debug {
+            minifyEnabled false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_11
+        targetCompatibility JavaVersion.VERSION_11
+    }
+}
+
+def copyAndSyncApk = { String variantName ->
+    def apkDir = file("${buildDir}/outputs/apk/${variantName}")
+    if (!apkDir.exists()) return
+    def apkFiles = apkDir.listFiles()?.findAll { it.name.endsWith(".apk") }
+    if (!apkFiles || apkFiles.isEmpty()) return
+
+    def builtApk = apkFiles[0]
+    def releaseDest = file("${rootDir}/../releases/f4-select-copy.apk")
+    releaseDest.parentFile.mkdirs()
+    java.nio.file.Files.copy(
+        builtApk.toPath(),
+        releaseDest.toPath(),
+        java.nio.file.StandardCopyOption.REPLACE_EXISTING
+    )
+    println "Copied built APK to: ${releaseDest.absolutePath}"
+
+    def uploadScript = file("${rootDir}/../scripts/upload-apk-to-drive.mjs")
+    if (uploadScript.exists() && System.getenv("SKIP_DRIVE_AUTO_UPLOAD") != "1") {
+        try {
+            exec {
+                workingDir file("${rootDir}/..")
+                commandLine "node", uploadScript.absolutePath, "--force"
+            }
+        } catch (Exception e) {
+            println "Drive auto-upload skipped or failed: ${e.message}"
+        }
+    }
+}
+
+tasks.matching { it.name == "assembleRelease" }.configureEach {
+    doLast {
+        copyAndSyncApk("release")
+    }
+}
+
+tasks.matching { it.name == "assembleDebug" }.configureEach {
+    doLast {
+        copyAndSyncApk("debug")
+    }
+}

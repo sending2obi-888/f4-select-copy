@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>F4 Select All &amp; Copy — Lenovo Chromebook Settings &amp; Live Tester</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="dashboard-container">
+    <div class="card">
+      <div class="header-row" style="flex-wrap: wrap;">
+        <div class="brand">
+          <span id="heroKeycap" class="keycap keycap-primary" style="font-size: 15px; padding: 6px 14px;">F4</span>
+          <div>
+            <h1 style="margin: 0; font-size: 20px;">F4 → Select All &amp; Copy</h1>
+            <div class="muted" style="font-size: 13px;">
+              Works regardless of which keyboard is active (<code>Ctrl+A</code> followed by <code>Ctrl+C</code>)
+            </div>
+          </div>
+        </div>
+        <div style="display: flex; align-items: center; gap: 12px;">
+          <span id="statusBadge" class="status-pill ok">Active — Any Keyboard</span>
+          <label class="switch" title="Master Enable / Pause">
+            <input type="checkbox" id="masterToggle" checked />
+            <span class="slider"></span>
+          </label>
+        </div>
+      </div>
+
+      <div class="pipeline" style="margin-top: 16px; margin-bottom: 4px;">
+        <div class="pipeline-step">
+          <span id="pipeKey" class="keycap">F4</span>
+          <span class="pipeline-label">Trigger Key</span>
+        </div>
+        <span class="arrow">→</span>
+        <div class="pipeline-step">
+          <span class="keycap">Ctrl + A</span>
+          <span class="pipeline-label">Action 1: Select All</span>
+        </div>
+        <span class="arrow">→</span>
+        <div class="pipeline-step">
+          <span id="pipeDelay" class="keycap">40ms</span>
+          <span class="pipeline-label">Sequence Pause</span>
+        </div>
+        <span class="arrow">→</span>
+        <div class="pipeline-step">
+          <span class="keycap">Ctrl + C</span>
+          <span class="pipeline-label">Action 2: Copy</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <!-- Left: Zero-Keyboard-Selection Info -->
+      <div class="card">
+        <h2 style="margin-top: 0; font-size: 16px;">Works With Any Active Keyboard</h2>
+        <p class="muted" style="font-size: 13px; margin-top: 4px;">
+          You do <strong>not</strong> need to select or switch to any custom keyboard or input method. Keep your standard US, International, or language keyboard active!
+        </p>
+        <ul class="checklist" style="font-size: 13px;">
+          <li>
+            <strong>Chrome &amp; Web Apps:</strong> Active automatically across all open and new tabs, text boxes, rich editors, and Google Docs.
+          </li>
+          <li>
+            <strong>Android Apps on Chromebook:</strong> Install the companion <code>f4-select-copy.apk</code> and turn on <strong>F4 Select &amp; Copy Macro</strong> once in <em>Accessibility Settings</em> (also works regardless of which keyboard is active).
+          </li>
+          <li>
+            <strong>Lenovo Chromebook Top-Row Tip:</strong> To make the 4th top-row key send <code>F4</code> in one tap instead of Fullscreen, turn ON <strong>“Treat top-row keys as function keys”</strong> in ChromeOS Keyboard Settings (or press <strong>Launcher/Search + 4th top-row key</strong>).
+          </li>
+        </ul>
+        <div style="display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px;">
+          <button id="copyKeyboardSettingsUrlBtn" class="btn">
+            Copy ChromeOS Keyboard Settings URL
+          </button>
+        </div>
+        <div id="copyPathBanner" class="toast-banner"></div>
+      </div>
+
+      <!-- Right: Live Sandbox & Key Detector -->
+      <div class="card">
+        <div class="header-row" style="margin-bottom: 8px;">
+          <h2 style="margin: 0; font-size: 16px;">Live Test Text Window</h2>
+          <span class="muted" style="font-size: 12px;">Triggered: <strong id="totalRuns">0</strong>x</span>
+        </div>
+        <p class="muted" style="font-size: 12.5px; margin-top: 0;">
+          Click inside the box below, type anything with any keyboard layout, and press <strong id="sandboxTriggerName">F4</strong>:
+        </p>
+        <textarea id="sandboxTextarea" class="sandbox-input">Click anywhere inside this text window on your Lenovo Chromebook and press F4!
+Action 1 (Ctrl+A) selects every line in this active window.
+Action 2 (Ctrl+C) copies it straight to your Chromebook clipboard—regardless of which keyboard is active.</textarea>
+
+        <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-top: 10px;">
+          <div class="muted" style="font-size: 12px;">
+            Last key detected: <code id="lastKeyInspector" class="mono">None yet</code>
+          </div>
+          <button id="pasteVerifyBtn" class="btn">
+            Verify Clipboard
+          </button>
+        </div>
+        <div id="sandboxToast" class="toast-banner"></div>
+      </div>
+    </div>
+
+    <!-- Trigger Key & Timing Customization -->
+    <div class="card">
+      <h2 style="margin-top: 0; font-size: 16px;">Macro Settings &amp; Trigger Key</h2>
+
+      <div class="setting-row">
+        <div>
+          <div class="setting-title">Trigger Key</div>
+          <div class="setting-desc">
+            Default is physical <code>F4</code> (layout-independent). Click “Record Key” to bind any other key or combo.
+          </div>
+        </div>
+        <div style="display: flex; align-items: center; gap: 8px;">
+          <span id="currentTriggerBadge" class="keycap keycap-primary">F4</span>
+          <button id="recordKeyBtn" class="btn">Record Key…</button>
+          <button id="resetF4Btn" class="btn">Reset to F4</button>
+        </div>
+      </div>
+
+      <div class="setting-row">
+        <div>
+          <div class="setting-title">Delay Between <code>Ctrl+A</code> and <code>Ctrl+C</code></div>
+          <div class="setting-desc">
+            A 30–50ms pause lets rich editors (Google Docs, Word Online) finish selecting all text before copying.
+          </div>
+        </div>
+        <div style="display: flex; align-items: center; gap: 10px;">
+          <input type="range" id="dashboardDelayRange" min="0" max="250" step="10" value="40" />
+          <span id="dashboardDelayValue" class="mono" style="min-width: 48px; text-align: right; font-weight: 700;">40ms</span>
+        </div>
+      </div>
+
+      <div class="setting-row">
+        <div>
+          <div class="setting-title">Toolbar “COPY” Badge Flash</div>
+          <div class="setting-desc">Briefly flash a green <code>COPY</code> badge on the extension icon when triggered.</div>
+        </div>
+        <label class="switch">
+          <input type="checkbox" id="badgeFeedbackToggle" checked />
+          <span class="slider"></span>
+        </label>
+      </div>
+    </div>
+  </div>
+
+  <script src="dashboard.js"></script>
+</body>
+</html>

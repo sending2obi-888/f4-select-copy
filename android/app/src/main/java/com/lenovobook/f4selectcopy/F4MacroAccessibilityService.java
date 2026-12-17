@@ -1,0 +1,214 @@
+package com.lenovobook.f4selectcopy;
+
+import android.accessibilityservice.AccessibilityService;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.KeyEvent;
+import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityWindowInfo;
+import android.widget.Toast;
+
+import java.util.List;
+
+/**
+ * Primary System-Wide Hardware Key Macro Service for Android & Lenovo Chromebook (ARCVM).
+ *
+ * Intercepts physical F4 presses via flagRequestFilterKeyEvents and performs:
+ *   Action 1: Select All (Ctrl+A equivalent via ACTION_SET_SELECTION 0..length)
+ *   Action 2: Copy (Ctrl+C equivalent via ACTION_COPY + shared ChromeOS clipboard fallback)
+ * in whichever active text window currently holds input focus.
+ */
+public class F4MacroAccessibilityService extends AccessibilityService {
+
+    private static volatile boolean sServiceConnected = false;
+
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private int suppressedKeyCode = -1;
+    private boolean isRunningSequence = false;
+
+    public static boolean isRunning() {
+        return sServiceConnected;
+    }
+
+    @Override
+    protected void onServiceConnected() {
+        super.onServiceConnected();
+        sServiceConnected = true;
+        MacroPrefs.notifyStateUpdated(this);
+    }
+
+    @Override
+    public void onAccessibilityEvent(AccessibilityEvent event) {
+        // Focus lookup is performed on-demand when F4 is pressed so there is zero background CPU drain.
+    }
+
+    @Override
+    public void onInterrupt() {
+        suppressedKeyCode = -1;
+    }
+
+    @Override
+    public boolean onUnbind(android.content.Intent intent) {
+        sServiceConnected = false;
+        suppressedKeyCode = -1;
+        MacroPrefs.notifyStateUpdated(this);
+        return super.onUnbind(intent);
+    }
+
+    @Override
+    protected boolean onKeyEvent(KeyEvent event) {
+        if (event == null || MacroPrefs.isRecordingKey()) {
+            return false;
+        }
+
+        int action = event.getAction();
+        int keyCode = event.getKeyCode();
+
+        if (action == KeyEvent.ACTION_UP && keyCode == suppressedKeyCode) {
+            suppressedKeyCode = -1;
+            return true;
+        }
+
+        if (!MacroPrefs.matchesTriggerEvent(this, event)) {
+            return false;
+        }
+
+        if (action == KeyEvent.ACTION_DOWN) {
+            suppressedKeyCode = keyCode;
+            if (event.getRepeatCount() == 0 && !isRunningSequence) {
+                executeSelectAllThenCopy();
+            }
+            return true;
+        }
+
+        return true;
+    }
+
+    private void executeSelectAllThenCopy() {
+        AccessibilityNodeInfo target = findActiveEditableOrFocusedTextNode();
+        if (target == null) {
+            if (MacroPrefs.isToastFeedback(this)) {
+                Toast.makeText(this, "F4 Macro: No active text box focused", Toast.LENGTH_SHORT).show();
+            }
+            return;
+        }
+
+        isRunningSequence = true;
+
+        CharSequence rawText = extractActualText(target);
+        final String snapshotText = rawText != null ? rawText.toString() : "";
+        int textLength = snapshotText.length();
+
+        // Action 1: Ctrl+A (Select All in active text node)
+        if (textLength > 0) {
+            Bundle selectionArgs = new Bundle();
+            selectionArgs.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0);
+            selectionArgs.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, textLength);
+            target.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selectionArgs);
+        }
+
+        int delayMs = MacroPrefs.getStepDelayMs(this);
+        final AccessibilityNodeInfo heldNode = target;
+
+        // Action 2: Ctrl+C (Copy after configured sequence pause)
+        mainHandler.postDelayed(() -> {
+            try {
+                heldNode.refresh();
+                boolean copiedByAction = heldNode.performAction(AccessibilityNodeInfo.ACTION_COPY);
+
+                // Fallback for custom Compose/WebView nodes that expose text without ACTION_COPY
+                if (!copiedByAction && !heldNode.isPassword() && !snapshotText.isEmpty()) {
+                    ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                    if (cm != null) {
+                        cm.setPrimaryClip(ClipData.newPlainText("F4 Select & Copy", snapshotText));
+                        copiedByAction = true;
+                    }
+                }
+
+                MacroPrefs.recordExecution(F4MacroAccessibilityService.this, "android-accessibility");
+
+                if (MacroPrefs.isToastFeedback(F4MacroAccessibilityService.this)) {
+                    String msg = copiedByAction
+                            ? "F4 → Selected All & Copied (" + snapshotText.length() + " chars)"
+                            : "F4 → Selected All";
+                    Toast.makeText(F4MacroAccessibilityService.this, msg, Toast.LENGTH_SHORT).show();
+                }
+            } finally {
+                isRunningSequence = false;
+            }
+        }, Math.max(0, delayMs));
+    }
+
+    private static CharSequence extractActualText(AccessibilityNodeInfo node) {
+        if (node == null) return "";
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && node.isShowingHintText()) {
+            return "";
+        }
+        CharSequence t = node.getText();
+        return t != null ? t : "";
+    }
+
+    private AccessibilityNodeInfo findActiveEditableOrFocusedTextNode() {
+        // 1. Direct input focus lookup
+        AccessibilityNodeInfo directFocus = findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+        if (directFocus != null) {
+            return directFocus;
+        }
+
+        // 2. Active window root traversal
+        AccessibilityNodeInfo activeRoot = getRootInActiveWindow();
+        if (activeRoot != null) {
+            AccessibilityNodeInfo rootInputFocus = activeRoot.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+            if (rootInputFocus != null) {
+                return rootInputFocus;
+            }
+            AccessibilityNodeInfo found = searchEditableOrFocused(activeRoot);
+            if (found != null) {
+                return found;
+            }
+        }
+
+        // 3. Multi-window Chromebook desktop traversal (focused window first)
+        List<AccessibilityWindowInfo> windows = getWindows();
+        if (windows != null) {
+            for (AccessibilityWindowInfo win : windows) {
+                if (win.isFocused() || win.isActive()) {
+                    AccessibilityNodeInfo root = win.getRoot();
+                    if (root != null) {
+                        AccessibilityNodeInfo focus = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+                        if (focus != null) return focus;
+                        AccessibilityNodeInfo candidate = searchEditableOrFocused(root);
+                        if (candidate != null) return candidate;
+                    }
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private AccessibilityNodeInfo searchEditableOrFocused(AccessibilityNodeInfo node) {
+        if (node == null) return null;
+        if (node.isFocused() && (node.isEditable() || node.getText() != null)) {
+            return node;
+        }
+        int count = node.getChildCount();
+        for (int i = 0; i < count; i++) {
+            AccessibilityNodeInfo child = node.getChild(i);
+            if (child != null) {
+                AccessibilityNodeInfo hit = searchEditableOrFocused(child);
+                if (hit != null) return hit;
+            }
+        }
+        if (node.isEditable()) {
+            return node;
+        }
+        return null;
+    }
+}

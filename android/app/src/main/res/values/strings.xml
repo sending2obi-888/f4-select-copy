@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">F4 Select &amp; Copy</string>
+    <string name="accessibility_service_label">F4 Select &amp; Copy Macro</string>
+    <string name="accessibility_service_summary">Press F4 to run Ctrl+A (Select All) then Ctrl+C (Copy) in any active text window—works with any active keyboard.</string>
+    <string name="accessibility_service_description">Runs silently in the background regardless of which keyboard layout is active. Intercepts physical F4 (or your custom chosen key) on your Lenovo Chromebook or Android keyboard and sequentially performs Action 1: Select All (Ctrl+A) followed by Action 2: Copy (Ctrl+C) in whichever text field is currently being typed in.</string>
+</resources>

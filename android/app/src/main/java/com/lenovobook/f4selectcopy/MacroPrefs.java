@@ -1,0 +1,179 @@
+package com.lenovobook.f4selectcopy;
+
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.provider.Settings;
+import android.text.TextUtils;
+import android.view.KeyEvent;
+
+public final class MacroPrefs {
+    public static final String PREFS_NAME = "f4_select_copy_prefs";
+    public static final String ACTION_STATE_UPDATED = "com.lenovobook.f4selectcopy.ACTION_STATE_UPDATED";
+
+    private static final String KEY_ENABLED = "enabled";
+    private static final String KEY_TRIGGER_KEYCODE = "trigger_keycode";
+    private static final String KEY_REQUIRE_CTRL = "require_ctrl";
+    private static final String KEY_REQUIRE_ALT = "require_alt";
+    private static final String KEY_REQUIRE_SHIFT = "require_shift";
+    private static final String KEY_STEP_DELAY_MS = "step_delay_ms";
+    private static final String KEY_TOAST_FEEDBACK = "toast_feedback";
+    private static final String KEY_RUN_COUNT = "run_count";
+    private static final String KEY_LAST_RUN_TS = "last_run_ts";
+    private static final String KEY_LAST_ENGINE = "last_engine";
+
+    private static volatile boolean sRecordingKey = false;
+
+    private MacroPrefs() {}
+
+    private static SharedPreferences prefs(Context ctx) {
+        return ctx.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+    }
+
+    public static boolean isRecordingKey() {
+        return sRecordingKey;
+    }
+
+    public static void setRecordingKey(boolean recording) {
+        sRecordingKey = recording;
+    }
+
+    public static boolean isEnabled(Context ctx) {
+        return prefs(ctx).getBoolean(KEY_ENABLED, true);
+    }
+
+    public static void setEnabled(Context ctx, boolean enabled) {
+        prefs(ctx).edit().putBoolean(KEY_ENABLED, enabled).apply();
+        notifyStateUpdated(ctx);
+    }
+
+    public static int getTriggerKeyCode(Context ctx) {
+        return prefs(ctx).getInt(KEY_TRIGGER_KEYCODE, KeyEvent.KEYCODE_F4);
+    }
+
+    public static boolean isRequireCtrl(Context ctx) {
+        return prefs(ctx).getBoolean(KEY_REQUIRE_CTRL, false);
+    }
+
+    public static boolean isRequireAlt(Context ctx) {
+        return prefs(ctx).getBoolean(KEY_REQUIRE_ALT, false);
+    }
+
+    public static boolean isRequireShift(Context ctx) {
+        return prefs(ctx).getBoolean(KEY_REQUIRE_SHIFT, false);
+    }
+
+    public static void setTriggerKey(
+            Context ctx,
+            int keyCode,
+            boolean requireCtrl,
+            boolean requireAlt,
+            boolean requireShift) {
+        prefs(ctx).edit()
+                .putInt(KEY_TRIGGER_KEYCODE, keyCode)
+                .putBoolean(KEY_REQUIRE_CTRL, requireCtrl)
+                .putBoolean(KEY_REQUIRE_ALT, requireAlt)
+                .putBoolean(KEY_REQUIRE_SHIFT, requireShift)
+                .apply();
+        notifyStateUpdated(ctx);
+    }
+
+    public static void resetTriggerToF4(Context ctx) {
+        setTriggerKey(ctx, KeyEvent.KEYCODE_F4, false, false, false);
+    }
+
+    public static int getStepDelayMs(Context ctx) {
+        return prefs(ctx).getInt(KEY_STEP_DELAY_MS, 40);
+    }
+
+    public static void setStepDelayMs(Context ctx, int delayMs) {
+        int clamped = Math.max(0, Math.min(250, delayMs));
+        prefs(ctx).edit().putInt(KEY_STEP_DELAY_MS, clamped).apply();
+        notifyStateUpdated(ctx);
+    }
+
+    public static boolean isToastFeedback(Context ctx) {
+        return prefs(ctx).getBoolean(KEY_TOAST_FEEDBACK, true);
+    }
+
+    public static void setToastFeedback(Context ctx, boolean enabled) {
+        prefs(ctx).edit().putBoolean(KEY_TOAST_FEEDBACK, enabled).apply();
+        notifyStateUpdated(ctx);
+    }
+
+    public static int getRunCount(Context ctx) {
+        return prefs(ctx).getInt(KEY_RUN_COUNT, 0);
+    }
+
+    public static long getLastRunTimestamp(Context ctx) {
+        return prefs(ctx).getLong(KEY_LAST_RUN_TS, 0L);
+    }
+
+    public static String getLastEngine(Context ctx) {
+        return prefs(ctx).getString(KEY_LAST_ENGINE, "");
+    }
+
+    public static void recordExecution(Context ctx, String engine) {
+        SharedPreferences p = prefs(ctx);
+        int next = p.getInt(KEY_RUN_COUNT, 0) + 1;
+        p.edit()
+                .putInt(KEY_RUN_COUNT, next)
+                .putLong(KEY_LAST_RUN_TS, System.currentTimeMillis())
+                .putString(KEY_LAST_ENGINE, engine)
+                .apply();
+        notifyStateUpdated(ctx);
+    }
+
+    public static boolean matchesTriggerEvent(Context ctx, KeyEvent event) {
+        if (!isEnabled(ctx) || event == null) return false;
+        if (event.getKeyCode() != getTriggerKeyCode(ctx)) return false;
+        if (event.isCtrlPressed() != isRequireCtrl(ctx)) return false;
+        if (event.isAltPressed() != isRequireAlt(ctx)) return false;
+        if (event.isShiftPressed() != isRequireShift(ctx)) return false;
+        return true;
+    }
+
+    public static String formatKeyCodeName(int keyCode) {
+        String raw = KeyEvent.keyCodeToString(keyCode);
+        if (raw == null) return "KEY_" + keyCode;
+        if (raw.startsWith("KEYCODE_")) {
+            return raw.substring("KEYCODE_".length());
+        }
+        return raw;
+    }
+
+    public static String formatTriggerLabel(Context ctx) {
+        StringBuilder sb = new StringBuilder();
+        if (isRequireCtrl(ctx)) sb.append("Ctrl+");
+        if (isRequireAlt(ctx)) sb.append("Alt+");
+        if (isRequireShift(ctx)) sb.append("Shift+");
+        sb.append(formatKeyCodeName(getTriggerKeyCode(ctx)));
+        return sb.toString();
+    }
+
+    public static boolean isAccessibilityServiceEnabled(Context ctx) {
+        ComponentName expected = new ComponentName(ctx, F4MacroAccessibilityService.class);
+        String enabledServices = Settings.Secure.getString(
+                ctx.getContentResolver(),
+                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+        );
+        if (TextUtils.isEmpty(enabledServices)) return false;
+        TextUtils.SimpleStringSplitter splitter = new TextUtils.SimpleStringSplitter(':');
+        splitter.setString(enabledServices);
+        while (splitter.hasNext()) {
+            String componentStr = splitter.next();
+            ComponentName enabled = ComponentName.unflattenFromString(componentStr);
+            if (enabled != null && enabled.equals(expected)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static void notifyStateUpdated(Context ctx) {
+        Intent intent = new Intent(ACTION_STATE_UPDATED);
+        intent.setPackage(ctx.getPackageName());
+        ctx.getApplicationContext().sendBroadcast(intent);
+    }
+}
