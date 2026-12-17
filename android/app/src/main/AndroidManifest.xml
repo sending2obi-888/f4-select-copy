@@ -1,7 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Chromebook & Keyboard-First Compatibility -->
+    <!-- Localhost loopback socket (127.0.0.1:45454) for optional Googlebook OS Hardware KeyInjectorDaemon -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <!-- Lenovo Googlebook OS (Android 17 Desktop) & Keyboard-First Compatibility -->
     <uses-feature
         android:name="android.hardware.touchscreen"
         android:required="false" />

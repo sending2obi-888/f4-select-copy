@@ -1,28 +1,48 @@
 package com.lenovobook.f4selectcopy;
 
 import android.accessibilityservice.AccessibilityService;
+import android.accessibilityservice.AccessibilityServiceInfo;
+import android.accessibilityservice.InputMethod;
+import android.annotation.TargetApi;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.content.Intent;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
+import android.text.TextUtils;
+import android.util.SparseArray;
+import android.view.InputDevice;
+import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityWindowInfo;
+import android.view.inputmethod.SurroundingText;
 import android.widget.Toast;
 
+import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Primary System-Wide Hardware Key Macro Service for Android & Lenovo Chromebook (ARCVM).
+ * System-Wide Hardware Key Macro Engine for Lenovo Googlebook (Googlebook OS / Android 17 Desktop).
  *
- * Intercepts physical F4 presses via flagRequestFilterKeyEvents and performs:
- *   Action 1: Select All (Ctrl+A equivalent via ACTION_SET_SELECTION 0..length)
- *   Action 2: Copy (Ctrl+C equivalent via ACTION_COPY + shared ChromeOS clipboard fallback)
- * in whichever active text window currently holds input focus.
+ * Works across ANY app in the entire operating system (CDK CRM, Chrome, native Googlebook/Android apps,
+ * Jetpack Compose, Flutter, WebViews, and Linux Apps Lab windows) WITHOUT switching or changing
+ * the user's active keyboard!
+ *
+ * Triple-Engine Execution Pipeline when F4 is pressed:
+ *   1. OS Hardware KeyInjectorDaemon (if active on 127.0.0.1:45454):
+ *      Injects kernel/WindowManager-level InputManager KeyEvents (Ctrl+A -> Ctrl+C -> Alt+V) globally.
+ *   2. Android 13–17 AccessibilityInputConnection Bridge (FLAG_INPUT_METHOD_EDITOR — Zero ADB, Zero Root,
+ *      Zero Keyboard Change):
+ *      Attaches a non-intrusive parallel AccessibilityInputConnection to the active window in any app
+ *      and dispatches genuine Ctrl+A -> Ctrl+C -> Alt+V KeyEvents + context menu actions + clipboard verify.
+ *   3. Multi-Display Desktop Accessibility Tree Engine (getWindowsOnAllDisplays()):
+ *      Traverses freeform Googlebook desktop windows across all monitors for non-IME / read-only views.
  */
 public class F4MacroAccessibilityService extends AccessibilityService {
 
@@ -30,6 +50,7 @@ public class F4MacroAccessibilityService extends AccessibilityService {
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private int suppressedKeyCode = -1;
+    private int suppressedScanCode = -1;
     private boolean isRunningSequence = false;
 
     public static boolean isRunning() {
@@ -40,38 +61,95 @@ public class F4MacroAccessibilityService extends AccessibilityService {
     protected void onServiceConnected() {
         super.onServiceConnected();
         sServiceConnected = true;
+
+        try {
+            AccessibilityServiceInfo info = getServiceInfo();
+            if (info != null) {
+                info.flags |= AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
+                        | AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+                        | AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS
+                        | AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS;
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    info.flags |= AccessibilityServiceInfo.FLAG_INPUT_METHOD_EDITOR;
+                }
+                setServiceInfo(info);
+            }
+        } catch (Throwable ignored) {
+        }
+
+        KeyInjectorClient.pingAsync(null);
         MacroPrefs.notifyStateUpdated(this);
     }
 
     @Override
     public void onAccessibilityEvent(AccessibilityEvent event) {
-        // Focus lookup is performed on-demand when F4 is pressed so there is zero background CPU drain.
+        // Focus and active InputConnection are queried on-demand when F4 is pressed (zero idle CPU drain).
     }
 
     @Override
     public void onInterrupt() {
         suppressedKeyCode = -1;
+        suppressedScanCode = -1;
     }
 
     @Override
-    public boolean onUnbind(android.content.Intent intent) {
+    public boolean onUnbind(Intent intent) {
         sServiceConnected = false;
         suppressedKeyCode = -1;
+        suppressedScanCode = -1;
         MacroPrefs.notifyStateUpdated(this);
         return super.onUnbind(intent);
     }
 
     @Override
     protected boolean onKeyEvent(KeyEvent event) {
-        if (event == null || MacroPrefs.isRecordingKey()) {
+        if (event == null) {
             return false;
         }
 
         int action = event.getAction();
         int keyCode = event.getKeyCode();
+        int scanCode = event.getScanCode();
 
-        if (action == KeyEvent.ACTION_UP && keyCode == suppressedKeyCode) {
+        // Capture any physical Googlebook key (even top-row system keys) when user taps "Record Custom Key"
+        if (MacroPrefs.isRecordingKey()) {
+            if (action == KeyEvent.ACTION_DOWN) {
+                if (MacroPrefs.isModifierOnlyKey(keyCode)) {
+                    return false;
+                }
+                suppressedKeyCode = keyCode;
+                suppressedScanCode = scanCode;
+                MacroPrefs.setRecordingKey(false);
+                MacroPrefs.setTriggerKeyWithScanCode(
+                        this,
+                        keyCode,
+                        scanCode,
+                        event.isCtrlPressed(),
+                        event.isAltPressed(),
+                        event.isShiftPressed()
+                );
+                String recorded = MacroPrefs.formatTriggerLabel(this);
+                MacroPrefs.notifyKeyObserved(
+                        this,
+                        "Recorded trigger: " + recorded + " (keyCode=" + keyCode + ", scanCode=" + scanCode + ")"
+                );
+                Toast.makeText(this, "Trigger updated to " + recorded, Toast.LENGTH_SHORT).show();
+                return true;
+            }
+            if (action == KeyEvent.ACTION_UP
+                    && (keyCode == suppressedKeyCode || (scanCode > 0 && scanCode == suppressedScanCode))) {
+                suppressedKeyCode = -1;
+                suppressedScanCode = -1;
+                return true;
+            }
+            return false;
+        }
+
+        if (action == KeyEvent.ACTION_UP
+                && ((suppressedKeyCode != -1 && keyCode == suppressedKeyCode)
+                || (suppressedScanCode > 0 && scanCode == suppressedScanCode))) {
             suppressedKeyCode = -1;
+            suppressedScanCode = -1;
             return true;
         }
 
@@ -79,10 +157,16 @@ public class F4MacroAccessibilityService extends AccessibilityService {
             return false;
         }
 
+        // Optional pass-through if the user explicitly prefers their Chrome extension inside Chrome
+        if (MacroPrefs.isPassThroughInChrome(this) && isFocusedWindowChromeBrowser()) {
+            return false;
+        }
+
         if (action == KeyEvent.ACTION_DOWN) {
             suppressedKeyCode = keyCode;
+            suppressedScanCode = scanCode;
             if (event.getRepeatCount() == 0 && !isRunningSequence) {
-                executeSelectAllThenCopy();
+                dispatchSystemWideMacro();
             }
             return true;
         }
@@ -90,77 +174,173 @@ public class F4MacroAccessibilityService extends AccessibilityService {
         return true;
     }
 
-    private void executeSelectAllThenCopy() {
-        AccessibilityNodeInfo target = findActiveEditableOrFocusedTextNode();
-        if (target == null) {
+    private void dispatchSystemWideMacro() {
+        isRunningSequence = true;
+        final int delayMs = MacroPrefs.getStepDelayMs(this);
+        final boolean runAltV = MacroPrefs.isEnableAltV(this);
+
+        // Engine 1: Try Privileged OS Hardware KeyInjectorDaemon (127.0.0.1:45454) first.
+        // If not running, loopback refuses connection in <0.5ms and falls through to Engine 2 & 3!
+        KeyInjectorClient.tryRunMacroAsync(delayMs, runAltV, handledByDaemon -> {
+            if (handledByDaemon) {
+                if (runAltV) {
+                    notifyInternalAltVListeners();
+                }
+                finishSequence(
+                        true,
+                        runAltV,
+                        -1,
+                        runAltV ? "googlebook-hw-3step" : "googlebook-hw-2step"
+                );
+                return;
+            }
+
+            // Engine 2 + 3: Zero-ADB Native Googlebook OS Engine (AccessibilityInputConnection + Multi-Display Tree)
+            executeNativeGooglebookSequence(delayMs, runAltV);
+        });
+    }
+
+    private void executeNativeGooglebookSequence(final int delayMs, final boolean runAltV) {
+        final boolean hasIc = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                && Api33InputBridge.hasActiveInputConnection(this);
+        final AccessibilityNodeInfo targetNode = findActiveEditableOrFocusedTextNode();
+
+        if (!hasIc && targetNode == null) {
+            // Even with no editable text field focused, still fire Alt+V UI shortcut if enabled
+            if (runAltV && clickAltVShortcutAcrossDisplays()) {
+                notifyInternalAltVListeners();
+                finishSequence(false, true, 0, "googlebook-a11y-altv");
+                return;
+            }
+            isRunningSequence = false;
             if (MacroPrefs.isToastFeedback(this)) {
-                Toast.makeText(this, "F4 Macro: No active text box focused", Toast.LENGTH_SHORT).show();
+                Toast.makeText(
+                        this,
+                        "F4 Macro: Click inside a text field first (or enable Full OS Key Injector in app)",
+                        Toast.LENGTH_SHORT
+                ).show();
             }
             return;
         }
 
-        isRunningSequence = true;
+        final String preCopyClipboard = readCurrentClipboardText();
+        final boolean isPasswordField = targetNode != null && targetNode.isPassword();
 
-        CharSequence rawText = extractActualText(target);
-        final String snapshotText = rawText != null ? rawText.toString() : "";
-        int textLength = snapshotText.length();
-
-        // Action 1: Ctrl+A (Select All in active text node)
-        if (textLength > 0) {
-            Bundle selectionArgs = new Bundle();
-            selectionArgs.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0);
-            selectionArgs.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, textLength);
-            target.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selectionArgs);
+        CharSequence nodeRawText = extractActualText(targetNode);
+        String initialSnapshot = nodeRawText != null ? nodeRawText.toString() : "";
+        if (initialSnapshot.isEmpty() && hasIc && !isPasswordField) {
+            initialSnapshot = Api33InputBridge.readAllSurroundingText(this);
         }
 
-        int delayMs = MacroPrefs.getStepDelayMs(this);
-        final AccessibilityNodeInfo heldNode = target;
+        // =====================================================================
+        // ACTION 1: Ctrl + A (Select All in active Googlebook window)
+        // =====================================================================
+        if (hasIc) {
+            Api33InputBridge.performSelectAll(this);
+        }
+        if (!hasIc && targetNode != null && !initialSnapshot.isEmpty()) {
+            Bundle selectionArgs = new Bundle();
+            selectionArgs.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0);
+            selectionArgs.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, initialSnapshot.length());
+            targetNode.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selectionArgs);
+        }
 
-        // Action 2: Ctrl+C (Copy after configured sequence pause)
+        final String fallbackInitialSnapshot = initialSnapshot;
+
+        // =====================================================================
+        // ACTION 2: Ctrl + C (Copy after configured sequence pause)
+        // =====================================================================
         mainHandler.postDelayed(() -> {
-            heldNode.refresh();
-            boolean copiedByAction = heldNode.performAction(AccessibilityNodeInfo.ACTION_COPY);
+            String selectedSnapshot = "";
+            if (hasIc && !isPasswordField) {
+                selectedSnapshot = Api33InputBridge.readSelectedOrAllText(F4MacroAccessibilityService.this);
+            }
+            if (selectedSnapshot.isEmpty()) {
+                selectedSnapshot = fallbackInitialSnapshot;
+            }
 
-            // Fallback for custom Compose/WebView nodes that expose text without ACTION_COPY
-            if (!copiedByAction && !heldNode.isPassword() && !snapshotText.isEmpty()) {
-                ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-                if (cm != null) {
-                    cm.setPrimaryClip(ClipData.newPlainText("F4 Select & Copy", snapshotText));
-                    copiedByAction = true;
+            boolean copiedActionDispatched = false;
+            if (hasIc) {
+                copiedActionDispatched = Api33InputBridge.performCopy(
+                        F4MacroAccessibilityService.this,
+                        preCopyClipboard
+                );
+            }
+            if (targetNode != null) {
+                targetNode.refresh();
+                if (!copiedActionDispatched) {
+                    copiedActionDispatched = targetNode.performAction(AccessibilityNodeInfo.ACTION_COPY);
                 }
             }
 
-            final boolean didCopy = copiedByAction;
-            final boolean runAltV = MacroPrefs.isEnableAltV(F4MacroAccessibilityService.this);
+            final String finalSnapshot = selectedSnapshot;
+            final boolean actionSent = copiedActionDispatched;
 
-            if (!runAltV) {
-                finishSequence(didCopy, false, snapshotText.length());
-                return;
-            }
-
-            // Action 3: Alt+V after configured sequence pause
+            // Allow 15ms for async WebView / Chrome / CRM IPC clipboard commit, then verify clipboard
             mainHandler.postDelayed(() -> {
-                try {
-                    triggerAltVAction();
-                    finishSequence(didCopy, true, snapshotText.length());
-                } finally {
-                    isRunningSequence = false;
+                String postClip = readCurrentClipboardText();
+                boolean clipboardUpdated = !postClip.isEmpty()
+                        && (!TextUtils.equals(postClip, preCopyClipboard)
+                        || TextUtils.equals(postClip, finalSnapshot));
+
+                if (!clipboardUpdated && !isPasswordField && !finalSnapshot.isEmpty()) {
+                    writeClipboardText(finalSnapshot);
+                    postClip = finalSnapshot;
+                    clipboardUpdated = true;
                 }
-            }, Math.max(0, delayMs));
+
+                final boolean didCopy = clipboardUpdated || actionSent;
+                final int copiedLen = !postClip.isEmpty() ? postClip.length() : finalSnapshot.length();
+
+                if (!runAltV) {
+                    finishSequence(
+                            didCopy,
+                            false,
+                            copiedLen,
+                            hasIc ? "googlebook-ic-2step" : "googlebook-a11y-2step"
+                    );
+                    return;
+                }
+
+                // =====================================================================
+                // ACTION 3: Alt + V (after configured sequence pause)
+                // =====================================================================
+                mainHandler.postDelayed(() -> {
+                    try {
+                        boolean sentAltVKey = false;
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            sentAltVKey = Api33InputBridge.performAltV(F4MacroAccessibilityService.this);
+                        }
+                        if (!sentAltVKey) {
+                            clickAltVShortcutAcrossDisplays();
+                        }
+                        notifyInternalAltVListeners();
+                        finishSequence(
+                                didCopy,
+                                true,
+                                copiedLen,
+                                sentAltVKey ? "googlebook-ic-3step" : "googlebook-a11y-3step"
+                        );
+                    } finally {
+                        isRunningSequence = false;
+                    }
+                }, Math.max(0, delayMs));
+            }, 15);
         }, Math.max(0, delayMs));
     }
 
-    private void finishSequence(boolean didCopy, boolean didAltV, int charCount) {
+    private void finishSequence(boolean didCopy, boolean didAltV, int charCount, String engineName) {
         try {
-            MacroPrefs.recordExecution(this, didAltV ? "android-3step" : "android-2step");
+            MacroPrefs.recordExecution(this, engineName);
             if (MacroPrefs.isToastFeedback(this)) {
+                String countSuffix = charCount >= 0 ? " (" + charCount + " chars)" : "";
                 String msg;
                 if (didCopy && didAltV) {
-                    msg = "F4 → Ctrl+A, Ctrl+C (" + charCount + " chars) & Alt+V";
+                    msg = "F4 → Ctrl+A, Ctrl+C" + countSuffix + " & Alt+V";
                 } else if (didCopy) {
-                    msg = "F4 → Selected All & Copied (" + charCount + " chars)";
+                    msg = "F4 → Ctrl+A & Ctrl+C" + countSuffix;
                 } else {
-                    msg = didAltV ? "F4 → Selected All & Alt+V" : "F4 → Selected All";
+                    msg = didAltV ? "F4 → Ctrl+A & Alt+V" : "F4 → Ctrl+A";
                 }
                 Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
             }
@@ -169,16 +349,96 @@ public class F4MacroAccessibilityService extends AccessibilityService {
         }
     }
 
-    private void triggerAltVAction() {
-        // 1. Activate any clickable UI control advertising an Alt+V / accesskey="v" shortcut in the active window
-        AccessibilityNodeInfo root = getRootInActiveWindow();
-        if (root != null) {
-            clickAltVShortcutNode(root);
-        }
-        // 2. Notify internal/listening views (including MainActivity live test window)
-        android.content.Intent altVIntent = new android.content.Intent(MacroPrefs.ACTION_ALT_V_TRIGGERED);
+    private void notifyInternalAltVListeners() {
+        Intent altVIntent = new Intent(MacroPrefs.ACTION_ALT_V_TRIGGERED);
         altVIntent.setPackage(getPackageName());
         sendBroadcast(altVIntent);
+    }
+
+    private String readCurrentClipboardText() {
+        try {
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null && cm.hasPrimaryClip()) {
+                ClipData clip = cm.getPrimaryClip();
+                if (clip != null && clip.getItemCount() > 0) {
+                    CharSequence cs = clip.getItemAt(0).coerceToText(this);
+                    return cs != null ? cs.toString() : "";
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return "";
+    }
+
+    private void writeClipboardText(String text) {
+        try {
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null) {
+                cm.setPrimaryClip(ClipData.newPlainText("F4 Select & Copy", text));
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private boolean isFocusedWindowChromeBrowser() {
+        for (AccessibilityWindowInfo win : getAllInteractiveWindows()) {
+            if (win.isFocused() || win.isActive()) {
+                AccessibilityNodeInfo root = win.getRoot();
+                if (root != null && root.getPackageName() != null) {
+                    String pkg = root.getPackageName().toString();
+                    if ("com.android.chrome".equals(pkg)
+                            || "com.chrome.beta".equals(pkg)
+                            || "com.chrome.dev".equals(pkg)
+                            || "com.chrome.canary".equals(pkg)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        AccessibilityNodeInfo activeRoot = getRootInActiveWindow();
+        if (activeRoot != null && activeRoot.getPackageName() != null) {
+            String pkg = activeRoot.getPackageName().toString();
+            return pkg.startsWith("com.android.chrome") || pkg.startsWith("com.chrome.");
+        }
+        return false;
+    }
+
+    private List<AccessibilityWindowInfo> getAllInteractiveWindows() {
+        List<AccessibilityWindowInfo> result = new ArrayList<>();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                SparseArray<List<AccessibilityWindowInfo>> byDisplay = getWindowsOnAllDisplays();
+                if (byDisplay != null) {
+                    for (int i = 0; i < byDisplay.size(); i++) {
+                        List<AccessibilityWindowInfo> list = byDisplay.valueAt(i);
+                        if (list != null) {
+                            result.addAll(list);
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        if (result.isEmpty()) {
+            List<AccessibilityWindowInfo> fallback = getWindows();
+            if (fallback != null) {
+                result.addAll(fallback);
+            }
+        }
+        return result;
+    }
+
+    private boolean clickAltVShortcutAcrossDisplays() {
+        for (AccessibilityWindowInfo win : getAllInteractiveWindows()) {
+            if (win.isFocused() || win.isActive()) {
+                AccessibilityNodeInfo root = win.getRoot();
+                if (root != null && clickAltVShortcutNode(root)) {
+                    return true;
+                }
+            }
+        }
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        return root != null && clickAltVShortcutNode(root);
     }
 
     private boolean clickAltVShortcutNode(AccessibilityNodeInfo node) {
@@ -216,7 +476,8 @@ public class F4MacroAccessibilityService extends AccessibilityService {
                 int id = act.getId();
                 if (id == AccessibilityNodeInfo.ACTION_SET_SELECTION
                         || id == AccessibilityNodeInfo.ACTION_SET_TEXT
-                        || id == AccessibilityNodeInfo.ACTION_PASTE) {
+                        || id == AccessibilityNodeInfo.ACTION_PASTE
+                        || id == AccessibilityNodeInfo.ACTION_COPY) {
                     return true;
                 }
             }
@@ -225,7 +486,7 @@ public class F4MacroAccessibilityService extends AccessibilityService {
     }
 
     private AccessibilityNodeInfo findActiveEditableOrFocusedTextNode() {
-        // 1. Direct input focus lookup (and drill inside if focus is an outer WebView / FlutterView host)
+        // 1. Direct input focus lookup (drilling into inner WebView / Compose / Flutter child nodes)
         AccessibilityNodeInfo directFocus = findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
         if (directFocus != null) {
             if (supportsTextSelectionOrEditable(directFocus)) {
@@ -235,21 +496,21 @@ public class F4MacroAccessibilityService extends AccessibilityService {
             return inner != null ? inner : directFocus;
         }
 
-        // 2. Multi-window Chromebook desktop traversal (prioritize focused window first!)
-        List<AccessibilityWindowInfo> windows = getWindows();
-        if (windows != null) {
-            for (AccessibilityWindowInfo win : windows) {
-                if (win.isFocused() || win.isActive()) {
-                    AccessibilityNodeInfo root = win.getRoot();
-                    if (root != null) {
-                        AccessibilityNodeInfo focus = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
-                        if (focus != null && supportsTextSelectionOrEditable(focus)) {
-                            return focus;
-                        }
-                        AccessibilityNodeInfo candidate = searchEditableOrFocused(root);
-                        if (candidate != null) return candidate;
-                        if (focus != null) return focus;
+        // 2. Multi-display Googlebook OS desktop window traversal (prioritize focused window first, then active)
+        List<AccessibilityWindowInfo> allWindows = getAllInteractiveWindows();
+        for (int pass = 0; pass < 2; pass++) {
+            for (AccessibilityWindowInfo win : allWindows) {
+                boolean match = (pass == 0) ? win.isFocused() : win.isActive();
+                if (!match) continue;
+                AccessibilityNodeInfo root = win.getRoot();
+                if (root != null) {
+                    AccessibilityNodeInfo focus = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+                    if (focus != null && supportsTextSelectionOrEditable(focus)) {
+                        return focus;
                     }
+                    AccessibilityNodeInfo candidate = searchEditableOrFocused(root);
+                    if (candidate != null) return candidate;
+                    if (focus != null) return focus;
                 }
             }
         }
@@ -272,7 +533,6 @@ public class F4MacroAccessibilityService extends AccessibilityService {
 
     private AccessibilityNodeInfo searchEditableOrFocused(AccessibilityNodeInfo node) {
         if (node == null) return null;
-        // Depth-first into children first so inner WebView/Flutter input nodes win over outer containers
         int count = node.getChildCount();
         AccessibilityNodeInfo fallbackEditable = null;
         for (int i = 0; i < count; i++) {
@@ -295,5 +555,149 @@ public class F4MacroAccessibilityService extends AccessibilityService {
             return node;
         }
         return null;
+    }
+
+    /**
+     * Android 13–17 (Googlebook OS) AccessibilityInputConnection Bridge.
+     *
+     * Uses FLAG_INPUT_METHOD_EDITOR to obtain a parallel AccessibilityInputConnection to ANY
+     * active text window in Googlebook OS WITHOUT switching the active keyboard/IME!
+     */
+    @TargetApi(Build.VERSION_CODES.TIRAMISU)
+    private static final class Api33InputBridge {
+
+        private Api33InputBridge() {}
+
+        static InputMethod.AccessibilityInputConnection getConnection(AccessibilityService service) {
+            try {
+                InputMethod im = service.getInputMethod();
+                return im != null ? im.getCurrentInputConnection() : null;
+            } catch (Throwable t) {
+                return null;
+            }
+        }
+
+        static boolean hasActiveInputConnection(AccessibilityService service) {
+            return getConnection(service) != null;
+        }
+
+        static void performSelectAll(AccessibilityService service) {
+            InputMethod.AccessibilityInputConnection ic = getConnection(service);
+            if (ic == null) return;
+            try {
+                // 1. Send Ctrl+A KeyEvent pair for web/CRM/Compose/Flutter editors listening to key events
+                sendModifierKeyCombo(
+                        ic,
+                        KeyEvent.KEYCODE_CTRL_LEFT,
+                        KeyEvent.META_CTRL_ON | KeyEvent.META_CTRL_LEFT_ON,
+                        KeyEvent.KEYCODE_A
+                );
+                // 2. Reinforce with native InputConnection selectAll context menu action (idempotent 0..N)
+                ic.performContextMenuAction(android.R.id.selectAll);
+            } catch (Throwable ignored) {
+            }
+        }
+
+        static boolean performCopy(F4MacroAccessibilityService service, String preCopyClipboard) {
+            InputMethod.AccessibilityInputConnection ic = getConnection(service);
+            if (ic == null) return false;
+            try {
+                // 1. Send Ctrl+C KeyEvent pair first (before any context action could collapse selection)
+                sendModifierKeyCombo(
+                        ic,
+                        KeyEvent.KEYCODE_CTRL_LEFT,
+                        KeyEvent.META_CTRL_ON | KeyEvent.META_CTRL_LEFT_ON,
+                        KeyEvent.KEYCODE_C
+                );
+                // 2. If clipboard hasn't changed synchronously, invoke native android.R.id.copy
+                String currentClip = service.readCurrentClipboardText();
+                if (TextUtils.equals(currentClip, preCopyClipboard)) {
+                    ic.performContextMenuAction(android.R.id.copy);
+                }
+                return true;
+            } catch (Throwable t) {
+                return false;
+            }
+        }
+
+        static boolean performAltV(AccessibilityService service) {
+            InputMethod.AccessibilityInputConnection ic = getConnection(service);
+            if (ic == null) return false;
+            try {
+                sendModifierKeyCombo(
+                        ic,
+                        KeyEvent.KEYCODE_ALT_LEFT,
+                        KeyEvent.META_ALT_ON | KeyEvent.META_ALT_LEFT_ON,
+                        KeyEvent.KEYCODE_V
+                );
+                return true;
+            } catch (Throwable t) {
+                return false;
+            }
+        }
+
+        static String readAllSurroundingText(AccessibilityService service) {
+            InputMethod.AccessibilityInputConnection ic = getConnection(service);
+            if (ic == null) return "";
+            try {
+                SurroundingText st = ic.getSurroundingText(100000, 100000, 0);
+                if (st != null && st.getText() != null) {
+                    return st.getText().toString();
+                }
+            } catch (Throwable ignored) {
+            }
+            return "";
+        }
+
+        static String readSelectedOrAllText(AccessibilityService service) {
+            InputMethod.AccessibilityInputConnection ic = getConnection(service);
+            if (ic == null) return "";
+            try {
+                SurroundingText st = ic.getSurroundingText(100000, 100000, 0);
+                if (st != null && st.getText() != null) {
+                    CharSequence full = st.getText();
+                    int selStart = Math.max(0, Math.min(st.getSelectionStart(), st.getSelectionEnd()));
+                    int selEnd = Math.min(full.length(), Math.max(st.getSelectionStart(), st.getSelectionEnd()));
+                    if (selEnd > selStart) {
+                        return full.subSequence(selStart, selEnd).toString();
+                    }
+                    return full.toString();
+                }
+            } catch (Throwable ignored) {
+            }
+            return "";
+        }
+
+        private static void sendModifierKeyCombo(
+                InputMethod.AccessibilityInputConnection ic,
+                int modifierKeyCode,
+                int modifierMeta,
+                int targetKeyCode) {
+            long downTime = SystemClock.uptimeMillis();
+            ic.sendKeyEvent(new KeyEvent(
+                    downTime, downTime, KeyEvent.ACTION_DOWN,
+                    modifierKeyCode, 0, modifierMeta,
+                    KeyCharacterMap.VIRTUAL_KEYBOARD, 0,
+                    KeyEvent.FLAG_FROM_SYSTEM, InputDevice.SOURCE_KEYBOARD
+            ));
+            ic.sendKeyEvent(new KeyEvent(
+                    downTime, downTime + 2, KeyEvent.ACTION_DOWN,
+                    targetKeyCode, 0, modifierMeta,
+                    KeyCharacterMap.VIRTUAL_KEYBOARD, 0,
+                    KeyEvent.FLAG_FROM_SYSTEM, InputDevice.SOURCE_KEYBOARD
+            ));
+            ic.sendKeyEvent(new KeyEvent(
+                    downTime, downTime + 8, KeyEvent.ACTION_UP,
+                    targetKeyCode, 0, modifierMeta,
+                    KeyCharacterMap.VIRTUAL_KEYBOARD, 0,
+                    KeyEvent.FLAG_FROM_SYSTEM, InputDevice.SOURCE_KEYBOARD
+            ));
+            ic.sendKeyEvent(new KeyEvent(
+                    downTime, downTime + 10, KeyEvent.ACTION_UP,
+                    modifierKeyCode, 0, 0,
+                    KeyCharacterMap.VIRTUAL_KEYBOARD, 0,
+                    KeyEvent.FLAG_FROM_SYSTEM, InputDevice.SOURCE_KEYBOARD
+            ));
+        }
     }
 }

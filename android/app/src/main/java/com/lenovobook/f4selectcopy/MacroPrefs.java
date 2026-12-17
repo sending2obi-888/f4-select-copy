@@ -12,10 +12,14 @@ public final class MacroPrefs {
     public static final String PREFS_NAME = "f4_select_copy_prefs";
     public static final String ACTION_STATE_UPDATED = "com.lenovobook.f4selectcopy.ACTION_STATE_UPDATED";
     public static final String ACTION_ALT_V_TRIGGERED = "com.lenovobook.f4selectcopy.ACTION_ALT_V_TRIGGERED";
+    public static final String ACTION_KEY_OBSERVED = "com.lenovobook.f4selectcopy.ACTION_KEY_OBSERVED";
+    public static final String EXTRA_KEY_LABEL = "extra_key_label";
 
     private static final String KEY_ENABLED = "enabled";
     private static final String KEY_ENABLE_ALT_V = "enable_alt_v";
+    private static final String KEY_PASS_THROUGH_CHROME = "pass_through_chrome";
     private static final String KEY_TRIGGER_KEYCODE = "trigger_keycode";
+    private static final String KEY_TRIGGER_SCANCODE = "trigger_scancode";
     private static final String KEY_REQUIRE_CTRL = "require_ctrl";
     private static final String KEY_REQUIRE_ALT = "require_alt";
     private static final String KEY_REQUIRE_SHIFT = "require_shift";
@@ -59,8 +63,21 @@ public final class MacroPrefs {
         notifyStateUpdated(ctx);
     }
 
+    public static boolean isPassThroughInChrome(Context ctx) {
+        return prefs(ctx).getBoolean(KEY_PASS_THROUGH_CHROME, false);
+    }
+
+    public static void setPassThroughInChrome(Context ctx, boolean passThrough) {
+        prefs(ctx).edit().putBoolean(KEY_PASS_THROUGH_CHROME, passThrough).apply();
+        notifyStateUpdated(ctx);
+    }
+
     public static int getTriggerKeyCode(Context ctx) {
         return prefs(ctx).getInt(KEY_TRIGGER_KEYCODE, KeyEvent.KEYCODE_F4);
+    }
+
+    public static int getTriggerScanCode(Context ctx) {
+        return prefs(ctx).getInt(KEY_TRIGGER_SCANCODE, 0);
     }
 
     public static boolean isRequireCtrl(Context ctx) {
@@ -81,8 +98,19 @@ public final class MacroPrefs {
             boolean requireCtrl,
             boolean requireAlt,
             boolean requireShift) {
+        setTriggerKeyWithScanCode(ctx, keyCode, 0, requireCtrl, requireAlt, requireShift);
+    }
+
+    public static void setTriggerKeyWithScanCode(
+            Context ctx,
+            int keyCode,
+            int scanCode,
+            boolean requireCtrl,
+            boolean requireAlt,
+            boolean requireShift) {
         prefs(ctx).edit()
                 .putInt(KEY_TRIGGER_KEYCODE, keyCode)
+                .putInt(KEY_TRIGGER_SCANCODE, keyCode == KeyEvent.KEYCODE_UNKNOWN ? scanCode : 0)
                 .putBoolean(KEY_REQUIRE_CTRL, requireCtrl)
                 .putBoolean(KEY_REQUIRE_ALT, requireAlt)
                 .putBoolean(KEY_REQUIRE_SHIFT, requireShift)
@@ -91,7 +119,7 @@ public final class MacroPrefs {
     }
 
     public static void resetTriggerToF4(Context ctx) {
-        setTriggerKey(ctx, KeyEvent.KEYCODE_F4, false, false, false);
+        setTriggerKeyWithScanCode(ctx, KeyEvent.KEYCODE_F4, 0, false, false, false);
     }
 
     public static int getStepDelayMs(Context ctx) {
@@ -136,9 +164,29 @@ public final class MacroPrefs {
         notifyStateUpdated(ctx);
     }
 
+    public static boolean isModifierOnlyKey(int keyCode) {
+        return keyCode == KeyEvent.KEYCODE_CTRL_LEFT
+                || keyCode == KeyEvent.KEYCODE_CTRL_RIGHT
+                || keyCode == KeyEvent.KEYCODE_SHIFT_LEFT
+                || keyCode == KeyEvent.KEYCODE_SHIFT_RIGHT
+                || keyCode == KeyEvent.KEYCODE_ALT_LEFT
+                || keyCode == KeyEvent.KEYCODE_ALT_RIGHT
+                || keyCode == KeyEvent.KEYCODE_META_LEFT
+                || keyCode == KeyEvent.KEYCODE_META_RIGHT
+                || keyCode == KeyEvent.KEYCODE_FUNCTION;
+    }
+
     public static boolean matchesTriggerEvent(Context ctx, KeyEvent event) {
         if (!isEnabled(ctx) || event == null) return false;
-        if (event.getKeyCode() != getTriggerKeyCode(ctx)) return false;
+        int expectedKey = getTriggerKeyCode(ctx);
+        int expectedScan = getTriggerScanCode(ctx);
+        if (expectedKey != KeyEvent.KEYCODE_UNKNOWN) {
+            if (event.getKeyCode() != expectedKey) return false;
+        } else if (expectedScan > 0) {
+            if (event.getScanCode() != expectedScan) return false;
+        } else {
+            return false;
+        }
         if (event.isCtrlPressed() != isRequireCtrl(ctx)) return false;
         if (event.isAltPressed() != isRequireAlt(ctx)) return false;
         if (event.isShiftPressed() != isRequireShift(ctx)) return false;
@@ -159,7 +207,13 @@ public final class MacroPrefs {
         if (isRequireCtrl(ctx)) sb.append("Ctrl+");
         if (isRequireAlt(ctx)) sb.append("Alt+");
         if (isRequireShift(ctx)) sb.append("Shift+");
-        sb.append(formatKeyCodeName(getTriggerKeyCode(ctx)));
+        int kc = getTriggerKeyCode(ctx);
+        int sc = getTriggerScanCode(ctx);
+        if (kc == KeyEvent.KEYCODE_UNKNOWN && sc > 0) {
+            sb.append("SCAN_").append(sc);
+        } else {
+            sb.append(formatKeyCodeName(kc));
+        }
         return sb.toString();
     }
 
@@ -185,6 +239,13 @@ public final class MacroPrefs {
     public static void notifyStateUpdated(Context ctx) {
         Intent intent = new Intent(ACTION_STATE_UPDATED);
         intent.setPackage(ctx.getPackageName());
+        ctx.getApplicationContext().sendBroadcast(intent);
+    }
+
+    public static void notifyKeyObserved(Context ctx, String label) {
+        Intent intent = new Intent(ACTION_KEY_OBSERVED);
+        intent.setPackage(ctx.getPackageName());
+        intent.putExtra(EXTRA_KEY_LABEL, label);
         ctx.getApplicationContext().sendBroadcast(intent);
     }
 }

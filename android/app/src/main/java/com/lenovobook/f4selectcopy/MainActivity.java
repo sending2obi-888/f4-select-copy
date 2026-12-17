@@ -10,10 +10,12 @@ import android.content.IntentFilter;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -30,7 +32,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 /**
- * Lenovo Chromebook & Android Configuration Dashboard + Live F4 Test Window.
+ * Lenovo Googlebook (Googlebook OS / Android 17 Desktop) System-Wide Dashboard + Live F4 Test Window.
  */
 public class MainActivity extends Activity {
 
@@ -38,9 +40,12 @@ public class MainActivity extends Activity {
 
     private TextView serviceStatusBadge;
     private TextView serviceStatusDetail;
+    private TextView hwInjectorBadge;
+    private TextView hwInjectorDetail;
     private Switch masterSwitch;
     private Switch altVSwitch;
     private Switch toastSwitch;
+    private Switch chromePassSwitch;
     private TextView triggerBadgeView;
     private TextView pipelineSummaryView;
     private TextView delayValueView;
@@ -54,13 +59,26 @@ public class MainActivity extends Activity {
     private final BroadcastReceiver stateReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
-            if (intent != null && MacroPrefs.ACTION_ALT_V_TRIGGERED.equals(intent.getAction())) {
-                if (keyInspectorView != null) {
-                    keyInspectorView.setText("Last key detected: Alt+V (Step 3 triggered)");
-                }
-                if (clipboardResultView != null) {
-                    clipboardResultView.setText("All 3 steps executed: 1) Ctrl+A → 2) Ctrl+C → 3) Alt+V!");
-                    clipboardResultView.setVisibility(View.VISIBLE);
+            if (intent != null) {
+                String action = intent.getAction();
+                if (MacroPrefs.ACTION_ALT_V_TRIGGERED.equals(action)) {
+                    if (keyInspectorView != null) {
+                        keyInspectorView.setText("Last key detected: Alt+V (Step 3 triggered system-wide)");
+                    }
+                    if (clipboardResultView != null) {
+                        clipboardResultView.setText(
+                                "All 3 steps executed: 1) Ctrl+A → 2) Ctrl+C → 3) Alt+V!"
+                        );
+                        clipboardResultView.setVisibility(View.VISIBLE);
+                    }
+                } else if (MacroPrefs.ACTION_KEY_OBSERVED.equals(action)) {
+                    String label = intent.getStringExtra(MacroPrefs.EXTRA_KEY_LABEL);
+                    if (label != null && keyInspectorView != null) {
+                        keyInspectorView.setText(label);
+                    }
+                    if (recordKeyButton != null) {
+                        recordKeyButton.setText("Record Custom Key");
+                    }
                 }
             }
             refreshUiState();
@@ -72,6 +90,7 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         setContentView(buildRootLayout());
         refreshUiState();
+        probeHardwareInjector();
     }
 
     @Override
@@ -79,12 +98,14 @@ public class MainActivity extends Activity {
         super.onResume();
         IntentFilter filter = new IntentFilter(MacroPrefs.ACTION_STATE_UPDATED);
         filter.addAction(MacroPrefs.ACTION_ALT_V_TRIGGERED);
+        filter.addAction(MacroPrefs.ACTION_KEY_OBSERVED);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             registerReceiver(stateReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
         } else {
             registerReceiver(stateReceiver, filter);
         }
         refreshUiState();
+        probeHardwareInjector();
     }
 
     @Override
@@ -97,21 +118,27 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void probeHardwareInjector() {
+        KeyInjectorClient.pingAsync((active, info) -> refreshUiState());
+    }
+
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
         if (event != null && event.getAction() == KeyEvent.ACTION_DOWN) {
             int code = event.getKeyCode();
+            int scan = event.getScanCode();
             String keyName = MacroPrefs.formatKeyCodeName(code);
 
             if (MacroPrefs.isRecordingKey()) {
-                if (isModifierOnlyKey(code)) {
+                if (MacroPrefs.isModifierOnlyKey(code)) {
                     recordKeyButton.setText("Press a non-modifier key…");
                     return true;
                 }
                 MacroPrefs.setRecordingKey(false);
-                MacroPrefs.setTriggerKey(
+                MacroPrefs.setTriggerKeyWithScanCode(
                         this,
                         code,
+                        scan,
                         event.isCtrlPressed(),
                         event.isAltPressed(),
                         event.isShiftPressed()
@@ -128,7 +155,9 @@ public class MainActivity extends Activity {
 
             if (keyInspectorView != null) {
                 String prefix = event.isAltPressed() ? "Alt+" : (event.isCtrlPressed() ? "Ctrl+" : "");
-                keyInspectorView.setText("Last key detected: " + prefix + keyName + " (keyCode=" + code + ")");
+                keyInspectorView.setText(
+                        "Last key detected: " + prefix + keyName + " (keyCode=" + code + ", scanCode=" + scan + ")"
+                );
             }
 
             // Local sandbox fallback when testing inside MainActivity before AccessibilityService is toggled on
@@ -174,7 +203,7 @@ public class MainActivity extends Activity {
 
             // Action 3: Alt+V
             mainHandler.postDelayed(() -> {
-                long now = android.os.SystemClock.uptimeMillis();
+                long now = SystemClock.uptimeMillis();
                 int meta = KeyEvent.META_ALT_ON | KeyEvent.META_ALT_LEFT_ON;
                 dispatchKeyEvent(new KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_V, 0, meta));
                 dispatchKeyEvent(new KeyEvent(now, now + 5, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_V, 0, meta));
@@ -189,31 +218,25 @@ public class MainActivity extends Activity {
         }, Math.max(0, delay));
     }
 
-    private static boolean isModifierOnlyKey(int keyCode) {
-        return keyCode == KeyEvent.KEYCODE_CTRL_LEFT
-                || keyCode == KeyEvent.KEYCODE_CTRL_RIGHT
-                || keyCode == KeyEvent.KEYCODE_SHIFT_LEFT
-                || keyCode == KeyEvent.KEYCODE_SHIFT_RIGHT
-                || keyCode == KeyEvent.KEYCODE_ALT_LEFT
-                || keyCode == KeyEvent.KEYCODE_ALT_RIGHT
-                || keyCode == KeyEvent.KEYCODE_META_LEFT
-                || keyCode == KeyEvent.KEYCODE_META_RIGHT;
-    }
-
     private void refreshUiState() {
         boolean accEnabled = F4MacroAccessibilityService.isRunning()
                 || MacroPrefs.isAccessibilityServiceEnabled(this);
+        boolean hwDaemonActive = KeyInjectorClient.isLastKnownActive();
         boolean masterOn = MacroPrefs.isEnabled(this);
         boolean altVOn = MacroPrefs.isEnableAltV(this);
         int delay = MacroPrefs.getStepDelayMs(this);
         String trigger = MacroPrefs.formatTriggerLabel(this);
         int runs = MacroPrefs.getRunCount(this);
+        String lastEngine = MacroPrefs.getLastEngine(this);
 
         masterSwitch.setChecked(masterOn);
         if (altVSwitch != null) {
             altVSwitch.setChecked(altVOn);
         }
         toastSwitch.setChecked(MacroPrefs.isToastFeedback(this));
+        if (chromePassSwitch != null) {
+            chromePassSwitch.setChecked(MacroPrefs.isPassThroughInChrome(this));
+        }
         delaySeekBar.setProgress(delay);
         delayValueView.setText(delay + " ms");
         triggerBadgeView.setText(trigger);
@@ -222,24 +245,50 @@ public class MainActivity extends Activity {
                         ? "Press [" + trigger + "]  →  1. Ctrl+A  →  2. Ctrl+C  →  3. Alt+V  (" + delay + "ms)"
                         : "Press [" + trigger + "]  →  1. Ctrl+A  →  2. Ctrl+C  (" + delay + "ms)"
         );
-        runStatsView.setText("Total executions: " + runs);
+        runStatsView.setText(
+                "Runs: " + runs + (lastEngine.isEmpty() ? "" : " · " + lastEngine)
+        );
 
         if (accEnabled) {
-            serviceStatusBadge.setText("ACTIVE ACROSS ANDROID APPS");
+            serviceStatusBadge.setText("ACTIVE SYSTEM-WIDE");
             serviceStatusBadge.setTextColor(Color.parseColor("#15803D"));
             serviceStatusBadge.setBackground(roundedRect("#DCFCE7", "#86EFAC", 999));
             serviceStatusDetail.setText(
-                    "Hardware key interception is active! Pressing " + trigger
-                            + " in any active Android text field selects all text and copies it to your Chromebook clipboard."
+                    "Googlebook OS System-Wide Accessibility + Input Bridge is ON! Pressing " + trigger
+                            + " in ANY Googlebook app (CDK CRM, Chrome, Notes, Docs, desktop apps) runs "
+                            + (altVOn ? "1) Ctrl+A → 2) Ctrl+C → 3) Alt+V" : "1) Ctrl+A → 2) Ctrl+C")
+                            + " without changing your active keyboard."
             );
         } else {
-            serviceStatusBadge.setText("ENABLE ACCESSIBILITY SERVICE");
+            serviceStatusBadge.setText("SETUP REQUIRED (2 TAPS)");
             serviceStatusBadge.setTextColor(Color.parseColor("#B45309"));
             serviceStatusBadge.setBackground(roundedRect("#FEF3C7", "#FCD34D", 999));
             serviceStatusDetail.setText(
-                    "Tap \"1. Enable in Accessibility Settings\" below and switch ON \"F4 Select & Copy Macro\" so "
-                            + trigger + " works across every Android app on your Lenovo Chromebook."
+                    "To make " + trigger + " work outside Chrome across ALL Googlebook OS apps:\n"
+                            + "1. If Googlebook OS grays out the Accessibility toggle (\"Restricted setting\"), tap Step 1 below → ⋮ (top right) → Allow restricted settings.\n"
+                            + "2. Tap Step 2 below and turn ON \"F4 Select, Copy & Alt+V (Googlebook OS)\"."
             );
+        }
+
+        if (hwInjectorBadge != null && hwInjectorDetail != null) {
+            if (hwDaemonActive) {
+                hwInjectorBadge.setText("CONNECTED (KERNEL KEYS)");
+                hwInjectorBadge.setTextColor(Color.parseColor("#15803D"));
+                hwInjectorBadge.setBackground(roundedRect("#DCFCE7", "#86EFAC", 999));
+                String backend = KeyInjectorClient.getLastBackendInfo();
+                hwInjectorDetail.setText(
+                        "Full OS Hardware Keystroke Injector is running (" + backend + ")! "
+                                + "Injecting genuine OS-level Ctrl+A, Ctrl+C, and Alt+V hardware keys across 100% of Googlebook windows, Linux Apps Lab, and global shortcuts."
+                );
+            } else {
+                hwInjectorBadge.setText("OPTIONAL POWER MODE");
+                hwInjectorBadge.setTextColor(Color.parseColor("#1D4ED8"));
+                hwInjectorBadge.setBackground(roundedRect("#DBEAFE", "#93C5FD", 999));
+                hwInjectorDetail.setText(
+                        "Standard Googlebook OS apps (including CDK CRM, WebViews, Compose & native apps) already work via Step 2 above with ZERO Terminal setup! "
+                                + "If you also use Linux Apps Lab windows, Citrix/RDP remote desktops, or global OS hotkeys outside text fields, copy the 1-line Googlebook Terminal command below."
+                );
+            }
         }
     }
 
@@ -277,14 +326,14 @@ public class MainActivity extends Activity {
         titleCol.setLayoutParams(titleColLp);
 
         TextView appTitle = new TextView(this);
-        appTitle.setText("F4 → Select All & Copy");
+        appTitle.setText("F4 → Ctrl+A → Ctrl+C → Alt+V");
         appTitle.setTextColor(Color.parseColor("#0F172A"));
         appTitle.setTypeface(Typeface.DEFAULT_BOLD);
-        appTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
+        appTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 19);
         titleCol.addView(appTitle);
 
         TextView appSubtitle = new TextView(this);
-        appSubtitle.setText("Lenovo Chromebook & Android Hardware Key Macro");
+        appSubtitle.setText("Lenovo Googlebook OS (v2.0.0) · System-Wide Across All Apps");
         appSubtitle.setTextColor(Color.parseColor("#475569"));
         appSubtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         titleCol.addView(appSubtitle);
@@ -314,18 +363,15 @@ public class MainActivity extends Activity {
 
         container.addView(headerCard);
 
-        // 2. Service Activation Card
+        // 2. Googlebook OS System-Wide Activation Card (Works Outside Chrome Across All Apps!)
         LinearLayout statusCard = createCard();
 
         LinearLayout statusHeader = new LinearLayout(this);
         statusHeader.setOrientation(LinearLayout.HORIZONTAL);
         statusHeader.setGravity(Gravity.CENTER_VERTICAL);
 
-        TextView statusTitle = createSectionTitle("System Activation (Lenovo Chromebook)");
-        LinearLayout.LayoutParams stLp = new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
-        );
-        statusTitle.setLayoutParams(stLp);
+        TextView statusTitle = createSectionTitle("Googlebook OS System-Wide Activation");
+        statusTitle.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         statusHeader.addView(statusTitle);
 
         serviceStatusBadge = new TextView(this);
@@ -346,38 +392,143 @@ public class MainActivity extends Activity {
         serviceStatusDetail.setLayoutParams(sdLp);
         statusCard.addView(serviceStatusDetail);
 
-        Button openAccBtn = createStyledButton("1. Enable in Accessibility Settings", true);
+        Button allowRestrictedBtn = createStyledButton(
+                "Step 1 (If Toggle Grayed Out): Open App Info → ⋮ → Allow Restricted Settings",
+                false
+        );
+        LinearLayout.LayoutParams arLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        arLp.bottomMargin = dp(8);
+        allowRestrictedBtn.setLayoutParams(arLp);
+        allowRestrictedBtn.setOnClickListener(v -> {
+            try {
+                Intent intent = new Intent(
+                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.fromParts("package", getPackageName(), null)
+                );
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(intent);
+                Toast.makeText(
+                        this,
+                        "In App Info: click ⋮ (top-right corner) → Allow restricted settings",
+                        Toast.LENGTH_LONG
+                ).show();
+            } catch (Exception e) {
+                Toast.makeText(
+                        this,
+                        "Open Googlebook Settings → Apps → F4 Select & Copy → ⋮ → Allow restricted settings",
+                        Toast.LENGTH_LONG
+                ).show();
+            }
+        });
+        statusCard.addView(allowRestrictedBtn);
+
+        Button openAccBtn = createStyledButton(
+                "Step 2: Turn ON in Googlebook Accessibility Settings",
+                true
+        );
         openAccBtn.setOnClickListener(v -> {
             try {
                 Intent intent = new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS);
                 intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                 startActivity(intent);
             } catch (Exception e) {
-                Toast.makeText(this, "Open Android Settings → Accessibility → F4 Select & Copy Macro", Toast.LENGTH_LONG).show();
+                Toast.makeText(
+                        this,
+                        "Open Googlebook Settings → Accessibility → F4 Select, Copy & Alt+V (Googlebook OS)",
+                        Toast.LENGTH_LONG
+                ).show();
             }
         });
         statusCard.addView(openAccBtn);
 
-        TextView chromebookNote = new TextView(this);
-        chromebookNote.setText(
-                "Works With Any Active Keyboard: You never have to switch or select a custom keyboard! "
-                        + "Keep your normal US, UK, Gboard, or international keyboard active.\n\n"
-                        + "Lenovo Chromebook Tip: In ChromeOS Settings → Device → Keyboard and inputs, enable "
-                        + "\"Treat top-row keys as function keys\" so pressing the 4th top-row key sends F4 in one tap "
-                        + "(or press Launcher/Search + 4th top-row key)."
+        TextView googlebookNote = new TextView(this);
+        googlebookNote.setText(
+                "• Works With Any Active Keyboard: Uses Android 17's parallel AccessibilityInputConnection bridge (FLAG_INPUT_METHOD_EDITOR) — keep your normal physical keyboard & Gboard active at all times!\n"
+                        + "• Lenovo Googlebook Top-Row F4 Tip: Press Fn + Esc once to lock top-row function keys (F1–F12) so tapping F4 fires in a single press, or use \"Record Custom Key\" below."
         );
-        chromebookNote.setTextColor(Color.parseColor("#475569"));
-        chromebookNote.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        googlebookNote.setTextColor(Color.parseColor("#475569"));
+        googlebookNote.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         LinearLayout.LayoutParams noteLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         );
         noteLp.topMargin = dp(10);
-        chromebookNote.setLayoutParams(noteLp);
-        statusCard.addView(chromebookNote);
+        googlebookNote.setLayoutParams(noteLp);
+        statusCard.addView(googlebookNote);
 
         container.addView(statusCard);
 
-        // 3. Live Test Text Window Card
+        // 3. Optional Full OS Hardware Keystroke Injector Card (Wireless Debugging / Googlebook Terminal)
+        LinearLayout hwCard = createCard();
+        LinearLayout hwHeader = new LinearLayout(this);
+        hwHeader.setOrientation(LinearLayout.HORIZONTAL);
+        hwHeader.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView hwTitle = createSectionTitle("Full OS Hardware Key Injector (Linux / Global)");
+        hwTitle.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        hwHeader.addView(hwTitle);
+
+        hwInjectorBadge = new TextView(this);
+        hwInjectorBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        hwInjectorBadge.setTypeface(Typeface.DEFAULT_BOLD);
+        hwInjectorBadge.setPadding(dp(10), dp(4), dp(10), dp(4));
+        hwHeader.addView(hwInjectorBadge);
+        hwCard.addView(hwHeader);
+
+        hwInjectorDetail = new TextView(this);
+        hwInjectorDetail.setTextColor(Color.parseColor("#334155"));
+        hwInjectorDetail.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        LinearLayout.LayoutParams hwdLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        hwdLp.topMargin = dp(8);
+        hwdLp.bottomMargin = dp(10);
+        hwInjectorDetail.setLayoutParams(hwdLp);
+        hwCard.addView(hwInjectorDetail);
+
+        LinearLayout hwBtns = new LinearLayout(this);
+        hwBtns.setOrientation(LinearLayout.HORIZONTAL);
+
+        Button copyCmdBtn = createStyledButton("Copy 1-Line Terminal Activator", false);
+        LinearLayout.LayoutParams ccLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+        );
+        ccLp.setMarginEnd(dp(6));
+        copyCmdBtn.setLayoutParams(ccLp);
+        copyCmdBtn.setOnClickListener(v -> {
+            String cmd = KeyInjectorClient.buildGooglebookActivationCommand(this);
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null) {
+                cm.setPrimaryClip(ClipData.newPlainText("Googlebook F4 Injector Command", cmd));
+            }
+            Toast.makeText(
+                    this,
+                    "Copied! After pairing Wireless Debugging (`adb connect <IP:PORT>`) in Googlebook Terminal, paste & press Enter.",
+                    Toast.LENGTH_LONG
+            ).show();
+        });
+        hwBtns.addView(copyCmdBtn);
+
+        Button checkHwBtn = createStyledButton("Check Status", false);
+        checkHwBtn.setOnClickListener(v -> {
+            KeyInjectorClient.pingAsync((active, info) -> {
+                refreshUiState();
+                Toast.makeText(
+                        MainActivity.this,
+                        active
+                                ? "Hardware Key Injector CONNECTED (" + info + ")"
+                                : "Using Built-in AccessibilityInputConnection Engine (Hardware daemon not started)",
+                        Toast.LENGTH_SHORT
+                ).show();
+            });
+        });
+        hwBtns.addView(checkHwBtn);
+        hwCard.addView(hwBtns);
+
+        container.addView(hwCard);
+
+        // 4. Live Test Text Window Card
         LinearLayout sandboxCard = createCard();
         LinearLayout sbHeader = new LinearLayout(this);
         sbHeader.setOrientation(LinearLayout.HORIZONTAL);
@@ -394,7 +545,7 @@ public class MainActivity extends Activity {
         sandboxCard.addView(sbHeader);
 
         TextView sbHint = new TextView(this);
-        sbHint.setText("Click inside the box below, type anything, and press F4 on your Lenovo Chromebook:");
+        sbHint.setText("Click inside the box below, type anything, and press F4 on your Lenovo Googlebook:");
         sbHint.setTextColor(Color.parseColor("#475569"));
         sbHint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         LinearLayout.LayoutParams sbHintLp = new LinearLayout.LayoutParams(
@@ -407,9 +558,10 @@ public class MainActivity extends Activity {
 
         sandboxEditText = new EditText(this);
         sandboxEditText.setText(
-                "Click inside this active text window on your Lenovo Chromebook and press F4!\n"
-                        + "Action 1 (Ctrl+A) selects all text in this window.\n"
-                        + "Action 2 (Ctrl+C) copies it straight to your shared Chromebook clipboard."
+                "Click inside this active text window on your Lenovo Googlebook and press F4!\n"
+                        + "1) Ctrl+A selects all text in the active window.\n"
+                        + "2) Ctrl+C copies it straight to your Googlebook clipboard.\n"
+                        + "3) Alt+V automatically fires right after Ctrl+C across ANY Googlebook OS app!"
         );
         sandboxEditText.setTextColor(Color.parseColor("#0F172A"));
         sandboxEditText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
@@ -488,9 +640,9 @@ public class MainActivity extends Activity {
 
         container.addView(sandboxCard);
 
-        // 4. Trigger Key & Timing Customization Card
+        // 5. Trigger Key & Sequence Timing Customization Card
         LinearLayout settingsCard = createCard();
-        settingsCard.addView(createSectionTitle("Trigger Key & Sequence Timing"));
+        settingsCard.addView(createSectionTitle("Trigger Key & Sequence Options"));
 
         LinearLayout trigRow = new LinearLayout(this);
         trigRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -556,7 +708,7 @@ public class MainActivity extends Activity {
         delayHeader.setLayoutParams(dhLp);
 
         TextView delayTitle = new TextView(this);
-        delayTitle.setText("Pause between Ctrl+A and Ctrl+C:");
+        delayTitle.setText("Pause between Ctrl+A, Ctrl+C, and Alt+V:");
         delayTitle.setTextColor(Color.parseColor("#0F172A"));
         delayTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         delayTitle.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -615,6 +767,30 @@ public class MainActivity extends Activity {
         });
         altVRow.addView(altVSwitch);
         settingsCard.addView(altVRow);
+
+        // Chrome Extension pass-through toggle row
+        LinearLayout chromeRow = new LinearLayout(this);
+        chromeRow.setOrientation(LinearLayout.HORIZONTAL);
+        chromeRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams chrLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        chrLp.topMargin = dp(14);
+        chromeRow.setLayoutParams(chrLp);
+
+        TextView chromeLabel = new TextView(this);
+        chromeLabel.setText("Let Chrome Extension handle F4 when Chrome is focused (optional)");
+        chromeLabel.setTextColor(Color.parseColor("#0F172A"));
+        chromeLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        chromeLabel.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        chromeRow.addView(chromeLabel);
+
+        chromePassSwitch = new Switch(this);
+        chromePassSwitch.setChecked(MacroPrefs.isPassThroughInChrome(this));
+        chromePassSwitch.setOnCheckedChangeListener((btn, isChecked) ->
+                MacroPrefs.setPassThroughInChrome(MainActivity.this, isChecked));
+        chromeRow.addView(chromePassSwitch);
+        settingsCard.addView(chromeRow);
 
         // Toast toggle row
         LinearLayout toastRow = new LinearLayout(this);

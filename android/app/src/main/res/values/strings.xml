@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">F4 Select &amp; Copy</string>
-    <string name="accessibility_service_label">F4 Select, Copy &amp; Alt+V Macro</string>
-    <string name="accessibility_service_summary">Press F4 to run 1) Ctrl+A (Select All), 2) Ctrl+C (Copy), and 3) Alt+V—works with any active keyboard.</string>
-    <string name="accessibility_service_description">Runs silently in the background regardless of which keyboard layout is active. Intercepts physical F4 on your Lenovo Chromebook or Android keyboard and sequentially performs Action 1: Select All (Ctrl+A), Action 2: Copy (Ctrl+C), and Action 3: Alt+V.</string>
+    <string name="accessibility_service_label">F4 Select, Copy &amp; Alt+V (Googlebook OS)</string>
+    <string name="accessibility_service_summary">System-wide Lenovo Googlebook macro: Press F4 in any app to run 1) Ctrl+A, 2) Ctrl+C, and 3) Alt+V—works with any active keyboard.</string>
+    <string name="accessibility_service_description">System-wide hardware key macro for Lenovo Googlebook (Googlebook OS / Android 17 Desktop). Works across ALL apps (CDK CRM, Chrome, Android apps, and desktop windows) without changing your active keyboard. Pressing F4 sequentially executes 1) Ctrl+A (Select All), 2) Ctrl+C (Copy), and 3) Alt+V.</string>
 </resources>
