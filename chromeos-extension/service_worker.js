@@ -18,6 +18,12 @@ const DEFAULT_SETTINGS = Object.freeze({
   requireShift: false,
   stepDelayMs: 40,
   enableAltV: true,
+  enableF5AltV: true,
+  altVTriggerCode: 'F5',
+  altVTriggerKey: 'F5',
+  altVRequireCtrl: false,
+  altVRequireAlt: false,
+  altVRequireShift: false,
   badgeFeedback: true,
   allowInPasswordFields: false,
   forceNativeKeystrokes: false
@@ -318,9 +324,9 @@ async function dispatchNativeAltV(target) {
  * Dispatches ONLY Step 3 (Native C++ Alt+V) after DOM + Offscreen already completed
  * Step 1 (Ctrl+A) and Step 2 (Ctrl+C).
  */
-async function executeNativeAltVOnly(tabId) {
+async function executeNativeAltVOnly(tabId, forceAltV = false) {
   if (!tabId || !chrome.debugger) return false;
-  if (!settings.enableAltV) return true;
+  if (!forceAltV && !settings.enableAltV) return true;
   if (activeDebuggerTabs.has(tabId)) return false;
 
   activeDebuggerTabs.add(tabId);
@@ -492,11 +498,17 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       return true;
     }
 
+    case 'EXECUTE_STANDALONE_ALT_V':
     case 'EXECUTE_NATIVE_ALT_V': {
       initPromise.then(async () => {
         const tabId = sender?.tab?.id || message.tabId;
-        const ok = await executeNativeAltVOnly(tabId);
-        await recordExecution(ok ? 'dom+native-alt-v' : 'dom+synthetic-alt-v');
+        const isStandalone = message.type === 'EXECUTE_STANDALONE_ALT_V' || Boolean(message.force);
+        const ok = await executeNativeAltVOnly(tabId, isStandalone);
+        await recordExecution(
+          isStandalone
+            ? (ok ? 'f5-native-alt-v' : 'f5-synthetic-alt-v')
+            : (ok ? 'dom+native-alt-v' : 'dom+synthetic-alt-v')
+        );
         sendResponse({ ok, stats });
       });
       return true;

@@ -165,6 +165,14 @@ public final class KeyInjectorDaemon {
                 boolean ok = executeHardwareMacroSequence(delayMs, includeAltV);
                 out.write((ok ? "OK " : "ERR ") + sInjectorBackend + "\n");
                 out.flush();
+            } else if ("ALTV".equals(cmd)) {
+                boolean ok = injectModifierCombo(
+                        KeyEvent.KEYCODE_ALT_LEFT,
+                        KeyEvent.META_ALT_ON | KeyEvent.META_ALT_LEFT_ON,
+                        KeyEvent.KEYCODE_V
+                );
+                out.write((ok ? "OK " : "ERR ") + sInjectorBackend + "\n");
+                out.flush();
             } else {
                 out.write("ERR unknown_cmd\n");
                 out.flush();

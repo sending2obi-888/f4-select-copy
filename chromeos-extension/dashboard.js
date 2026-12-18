@@ -16,6 +16,7 @@ const resetF4Btn = document.getElementById('resetF4Btn');
 const dashboardDelayRange = document.getElementById('dashboardDelayRange');
 const dashboardDelayValue = document.getElementById('dashboardDelayValue');
 const enableAltVDashboardToggle = document.getElementById('enableAltVDashboardToggle');
+const enableF5AltVDashboardToggle = document.getElementById('enableF5AltVDashboardToggle');
 const badgeFeedbackToggle = document.getElementById('badgeFeedbackToggle');
 const forceNativeDashboardToggle = document.getElementById('forceNativeDashboardToggle');
 const copyKeyboardSettingsUrlBtn = document.getElementById('copyKeyboardSettingsUrlBtn');
@@ -45,9 +46,13 @@ function showToast(el, text) {
 function render(state) {
   const { settings, stats } = state;
   const altVOn = settings.enableAltV !== false;
+  const f5On = settings.enableF5AltV !== false;
   masterToggle.checked = Boolean(settings.enabled);
   if (enableAltVDashboardToggle) {
     enableAltVDashboardToggle.checked = altVOn;
+  }
+  if (enableF5AltVDashboardToggle) {
+    enableF5AltVDashboardToggle.checked = f5On;
   }
   if (pipeAltV) {
     pipeAltV.style.opacity = altVOn ? '1' : '0.4';
@@ -63,16 +68,16 @@ function render(state) {
   pipeDelay.textContent = `${delay}ms`;
 
   const label = formatTrigger(settings);
-  heroKeycap.textContent = label;
+  heroKeycap.textContent = f5On ? `${label}·F5` : label;
   pipeKey.textContent = label;
-  sandboxTriggerName.textContent = label;
+  sandboxTriggerName.textContent = f5On ? `${label} or F5` : label;
   currentTriggerBadge.textContent = label;
 
   totalRuns.textContent = String(stats.runCount || 0);
 
   if (settings.enabled) {
     statusBadge.className = 'status-pill ok';
-    statusBadge.textContent = settings.forceNativeKeystrokes ? 'Native 3-Step Mode' : 'Active — All Apps';
+    statusBadge.textContent = f5On ? 'Active — F4 & F5' : 'Active — All Apps';
   } else {
     statusBadge.className = 'status-pill warn';
     statusBadge.textContent = 'Paused';
@@ -99,6 +104,10 @@ masterToggle.addEventListener('change', () => {
 
 enableAltVDashboardToggle?.addEventListener('change', () => {
   updateSettings({ enableAltV: enableAltVDashboardToggle.checked });
+});
+
+enableF5AltVDashboardToggle?.addEventListener('change', () => {
+  updateSettings({ enableF5AltV: enableF5AltVDashboardToggle.checked });
 });
 
 badgeFeedbackToggle.addEventListener('change', () => {

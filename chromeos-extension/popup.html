@@ -9,10 +9,10 @@
 <body class="popup-body">
   <div class="header-row">
     <div class="brand">
-      <span id="triggerKeycap" class="keycap keycap-primary">F4</span>
+      <span id="triggerKeycap" class="keycap keycap-primary">F4·F5</span>
       <div>
-        <div style="font-weight: 700; font-size: 13.5px;">Select, Copy &amp; Alt+V</div>
-        <div class="muted" style="font-size: 11.5px;">All-Apps &amp; CDK CRM Engine v1.3</div>
+        <div style="font-weight: 700; font-size: 13.5px;">F4 &amp; F5 Macro</div>
+        <div class="muted" style="font-size: 11.5px;">Googlebook &amp; CDK CRM Engine v2.1</div>
       </div>
     </div>
     <label class="switch" title="Enable or pause macro">
@@ -46,17 +46,28 @@
   <div class="card" style="padding: 12px 14px; margin-bottom: 10px;">
     <div class="header-row" style="margin-bottom: 6px;">
       <span style="font-size: 12.5px; font-weight: 600;">All-Apps Coverage</span>
-      <span id="statusPill" class="status-pill ok">Active — All Apps</span>
+      <span id="statusPill" class="status-pill ok">Active — F4 &amp; F5</span>
     </div>
     <div id="statusHelp" class="muted" style="font-size: 11.5px;">
-      Runs <code>Ctrl+A</code> → <code>Ctrl+C</code> → <code>Alt+V</code> across Chrome, PWAs (CDK CRM), iframes, and Citrix/Canvas.
+      <code>F4</code> runs <code>Ctrl+A</code> → <code>Ctrl+C</code> → <code>Alt+V</code>; <code>F5</code> runs <code>Alt+V</code> directly.
     </div>
   </div>
 
   <div class="card" style="padding: 10px 14px; margin-bottom: 10px;">
     <div class="setting-row" style="padding: 6px 0;">
       <div>
-        <div class="setting-title" style="font-size: 12.5px;">Step 3: Run <code>Alt+V</code> After Copy</div>
+        <div class="setting-title" style="font-size: 12.5px;"><code>F5</code> → Run <code>Alt+V</code> Directly</div>
+        <div class="setting-desc">Pressing <code>F5</code> performs <code>Alt+V</code> immediately</div>
+      </div>
+      <label class="switch">
+        <input type="checkbox" id="enableF5AltVToggle" checked />
+        <span class="slider"></span>
+      </label>
+    </div>
+
+    <div class="setting-row" style="padding: 6px 0;">
+      <div>
+        <div class="setting-title" style="font-size: 12.5px;"><code>F4</code> Step 3: Run <code>Alt+V</code> After Copy</div>
         <div class="setting-desc">Automatically fires <code>Alt+V</code> after <code>Ctrl+C</code></div>
       </div>
       <label class="switch">

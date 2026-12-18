@@ -1,5 +1,6 @@
 const enabledToggle = document.getElementById('enabledToggle');
 const enableAltVToggle = document.getElementById('enableAltVToggle');
+const enableF5AltVToggle = document.getElementById('enableF5AltVToggle');
 const forceNativeToggle = document.getElementById('forceNativeToggle');
 const delayRange = document.getElementById('delayRange');
 const delayLabel = document.getElementById('delayLabel');
@@ -25,14 +26,19 @@ function formatTrigger(settings) {
 function renderState(state) {
   const { settings, stats } = state;
   const altVOn = settings.enableAltV !== false;
+  const f5On = settings.enableF5AltV !== false;
   enabledToggle.checked = Boolean(settings.enabled);
   enableAltVToggle.checked = altVOn;
+  if (enableF5AltVToggle) {
+    enableF5AltVToggle.checked = f5On;
+  }
   forceNativeToggle.checked = Boolean(settings.forceNativeKeystrokes);
   delayRange.value = Number(settings.stepDelayMs ?? 40);
   delayLabel.textContent = `${delayRange.value}ms`;
 
   const trig = formatTrigger(settings);
-  triggerKeycap.textContent = trig;
+  const f5Trig = settings.altVTriggerKey || settings.altVTriggerCode || 'F5';
+  triggerKeycap.textContent = f5On ? `${trig}·${f5Trig}` : trig;
   pipeTrigger.textContent = trig;
   pipeAltV.style.opacity = altVOn ? '1' : '0.4';
 
@@ -46,14 +52,15 @@ function renderState(state) {
 
   if (settings.enabled) {
     statusPill.className = 'status-pill ok';
-    statusPill.textContent = settings.forceNativeKeystrokes ? 'Native 3-Step' : 'Active — All Apps';
-    statusHelp.textContent = altVOn
-      ? 'Runs 1) Ctrl+A → 2) Ctrl+C → 3) Alt+V across Chrome, PWAs (CDK CRM), iframes, and Citrix/Canvas.'
-      : 'Runs 1) Ctrl+A → 2) Ctrl+C across Chrome, PWAs (CDK CRM), iframes, and Citrix/Canvas.';
+    statusPill.textContent = f5On ? `Active — ${trig} & ${f5Trig}` : `Active — ${trig}`;
+    const f4Desc = altVOn
+      ? `${trig}: Ctrl+A → Ctrl+C → Alt+V`
+      : `${trig}: Ctrl+A → Ctrl+C`;
+    statusHelp.textContent = f5On ? `${f4Desc} · ${f5Trig}: Alt+V` : f4Desc;
   } else {
     statusPill.className = 'status-pill warn';
     statusPill.textContent = 'Paused';
-    statusHelp.textContent = 'Turn the switch above back ON to resume F4 → Ctrl+A → Ctrl+C → Alt+V.';
+    statusHelp.textContent = 'Turn the switch above back ON to resume F4 and F5 hotkeys.';
   }
 }
 
@@ -75,6 +82,13 @@ enabledToggle.addEventListener('change', () => {
 enableAltVToggle.addEventListener('change', () => {
   chrome.runtime.sendMessage(
     { type: 'UPDATE_SETTINGS', settings: { enableAltV: enableAltVToggle.checked } },
+    () => refresh()
+  );
+});
+
+enableF5AltVToggle?.addEventListener('change', () => {
+  chrome.runtime.sendMessage(
+    { type: 'UPDATE_SETTINGS', settings: { enableF5AltV: enableF5AltVToggle.checked } },
     () => refresh()
   );
 });

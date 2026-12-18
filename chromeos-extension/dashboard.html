@@ -128,9 +128,22 @@
 
       <div class="setting-row">
         <div>
-          <div class="setting-title">Action 3: Automatically Run <code>Alt+V</code> After <code>Ctrl+C</code></div>
+          <div class="setting-title">Standalone <code>F5</code> → <code>Alt+V</code> Hotkey</div>
           <div class="setting-desc">
-            Dispatches native <code>Alt+V</code> right after <code>Ctrl+C</code> completes.
+            Pressing <code>F5</code> directly performs <code>Alt+V</code> (without reloading the tab).
+          </div>
+        </div>
+        <label class="switch">
+          <input type="checkbox" id="enableF5AltVDashboardToggle" checked />
+          <span class="slider"></span>
+        </label>
+      </div>
+
+      <div class="setting-row">
+        <div>
+          <div class="setting-title"><code>F4</code> Action 3: Automatically Run <code>Alt+V</code> After <code>Ctrl+C</code></div>
+          <div class="setting-desc">
+            Dispatches native <code>Alt+V</code> right after <code>Ctrl+C</code> completes when <code>F4</code> is pressed.
           </div>
         </div>
         <label class="switch">

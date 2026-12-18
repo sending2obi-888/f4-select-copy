@@ -32,7 +32,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 /**
- * Lenovo Googlebook (Googlebook OS / Android 17 Desktop) System-Wide Dashboard + Live F4 Test Window.
+ * Lenovo Googlebook (Googlebook OS / Android 17 Desktop) System-Wide Dashboard + Live F4 & F5 Test Window.
  */
 public class MainActivity extends Activity {
 
@@ -44,14 +44,17 @@ public class MainActivity extends Activity {
     private TextView hwInjectorDetail;
     private Switch masterSwitch;
     private Switch altVSwitch;
+    private Switch f5AltVSwitch;
     private Switch toastSwitch;
     private Switch chromePassSwitch;
     private TextView triggerBadgeView;
+    private TextView f5TriggerBadgeView;
     private TextView pipelineSummaryView;
     private TextView delayValueView;
     private SeekBar delaySeekBar;
     private TextView runStatsView;
     private Button recordKeyButton;
+    private Button recordF5KeyButton;
     private EditText sandboxEditText;
     private TextView keyInspectorView;
     private TextView clipboardResultView;
@@ -62,12 +65,20 @@ public class MainActivity extends Activity {
             if (intent != null) {
                 String action = intent.getAction();
                 if (MacroPrefs.ACTION_ALT_V_TRIGGERED.equals(action)) {
+                    String src = intent.getStringExtra(MacroPrefs.EXTRA_ALT_V_SOURCE);
+                    boolean fromF5 = "f5-standalone".equals(src);
                     if (keyInspectorView != null) {
-                        keyInspectorView.setText("Last key detected: Alt+V (Step 3 triggered system-wide)");
+                        keyInspectorView.setText(
+                                fromF5
+                                        ? "Last key detected: " + MacroPrefs.formatAltVTriggerLabel(MainActivity.this) + " → Alt+V triggered system-wide!"
+                                        : "Last key detected: Alt+V (Step 3 triggered system-wide)"
+                        );
                     }
                     if (clipboardResultView != null) {
                         clipboardResultView.setText(
-                                "All 3 steps executed: 1) Ctrl+A → 2) Ctrl+C → 3) Alt+V!"
+                                fromF5
+                                        ? "Executed " + MacroPrefs.formatAltVTriggerLabel(MainActivity.this) + " → Alt+V!"
+                                        : "All 3 steps executed: 1) Ctrl+A → 2) Ctrl+C → 3) Alt+V!"
                         );
                         clipboardResultView.setVisibility(View.VISIBLE);
                     }
@@ -77,7 +88,10 @@ public class MainActivity extends Activity {
                         keyInspectorView.setText(label);
                     }
                     if (recordKeyButton != null) {
-                        recordKeyButton.setText("Record Custom Key");
+                        recordKeyButton.setText("Record Key");
+                    }
+                    if (recordF5KeyButton != null) {
+                        recordF5KeyButton.setText("Record Key");
                     }
                 }
             }
@@ -111,7 +125,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
-        MacroPrefs.setRecordingKey(false);
+        MacroPrefs.setRecordingTarget(MacroPrefs.RECORD_TARGET_NONE);
         try {
             unregisterReceiver(stateReceiver);
         } catch (IllegalArgumentException ignored) {
@@ -129,27 +143,50 @@ public class MainActivity extends Activity {
             int scan = event.getScanCode();
             String keyName = MacroPrefs.formatKeyCodeName(code);
 
-            if (MacroPrefs.isRecordingKey()) {
+            int recordTarget = MacroPrefs.getRecordingTarget();
+            if (recordTarget != MacroPrefs.RECORD_TARGET_NONE) {
                 if (MacroPrefs.isModifierOnlyKey(code)) {
-                    recordKeyButton.setText("Press a non-modifier key…");
+                    Button activeBtn = recordTarget == MacroPrefs.RECORD_TARGET_F5
+                            ? recordF5KeyButton
+                            : recordKeyButton;
+                    if (activeBtn != null) {
+                        activeBtn.setText("Press non-modifier…");
+                    }
                     return true;
                 }
-                MacroPrefs.setRecordingKey(false);
-                MacroPrefs.setTriggerKeyWithScanCode(
-                        this,
-                        code,
-                        scan,
-                        event.isCtrlPressed(),
-                        event.isAltPressed(),
-                        event.isShiftPressed()
-                );
-                recordKeyButton.setText("Record Custom Key");
+                MacroPrefs.setRecordingTarget(MacroPrefs.RECORD_TARGET_NONE);
+                if (recordTarget == MacroPrefs.RECORD_TARGET_F5) {
+                    MacroPrefs.setAltVTriggerKeyWithScanCode(
+                            this,
+                            code,
+                            scan,
+                            event.isCtrlPressed(),
+                            event.isAltPressed(),
+                            event.isShiftPressed()
+                    );
+                    recordF5KeyButton.setText("Record Key");
+                    Toast.makeText(
+                            this,
+                            "Alt+V trigger updated to " + MacroPrefs.formatAltVTriggerLabel(this),
+                            Toast.LENGTH_SHORT
+                    ).show();
+                } else {
+                    MacroPrefs.setTriggerKeyWithScanCode(
+                            this,
+                            code,
+                            scan,
+                            event.isCtrlPressed(),
+                            event.isAltPressed(),
+                            event.isShiftPressed()
+                    );
+                    recordKeyButton.setText("Record Key");
+                    Toast.makeText(
+                            this,
+                            "Select+Copy trigger updated to " + MacroPrefs.formatTriggerLabel(this),
+                            Toast.LENGTH_SHORT
+                    ).show();
+                }
                 refreshUiState();
-                Toast.makeText(
-                        this,
-                        "Trigger updated to " + MacroPrefs.formatTriggerLabel(this),
-                        Toast.LENGTH_SHORT
-                ).show();
                 return true;
             }
 
@@ -161,14 +198,34 @@ public class MainActivity extends Activity {
             }
 
             // Local sandbox fallback when testing inside MainActivity before AccessibilityService is toggled on
-            if (!F4MacroAccessibilityService.isRunning()
-                    && MacroPrefs.matchesTriggerEvent(this, event)
-                    && event.getRepeatCount() == 0) {
-                runLocalSandboxMacro();
-                return true;
+            if (!F4MacroAccessibilityService.isRunning() && event.getRepeatCount() == 0) {
+                if (MacroPrefs.matchesTriggerEvent(this, event)) {
+                    runLocalSandboxMacro();
+                    return true;
+                }
+                if (MacroPrefs.matchesAltVTriggerEvent(this, event)) {
+                    runLocalSandboxAltVOnly();
+                    return true;
+                }
             }
         }
         return super.dispatchKeyEvent(event);
+    }
+
+    private void runLocalSandboxAltVOnly() {
+        long now = SystemClock.uptimeMillis();
+        int meta = KeyEvent.META_ALT_ON | KeyEvent.META_ALT_LEFT_ON;
+        dispatchKeyEvent(new KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_V, 0, meta));
+        dispatchKeyEvent(new KeyEvent(now, now + 5, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_V, 0, meta));
+
+        MacroPrefs.recordExecution(MainActivity.this, "in-app-f5-altv");
+        String f5Trig = MacroPrefs.formatAltVTriggerLabel(this);
+        if (keyInspectorView != null) {
+            keyInspectorView.setText("Last key detected: " + f5Trig + " → Alt+V triggered!");
+        }
+        clipboardResultView.setText("Executed " + f5Trig + " → Alt+V!");
+        clipboardResultView.setVisibility(View.VISIBLE);
+        refreshUiState();
     }
 
     private void runLocalSandboxMacro() {
@@ -224,14 +281,19 @@ public class MainActivity extends Activity {
         boolean hwDaemonActive = KeyInjectorClient.isLastKnownActive();
         boolean masterOn = MacroPrefs.isEnabled(this);
         boolean altVOn = MacroPrefs.isEnableAltV(this);
+        boolean f5On = MacroPrefs.isF5AltVEnabled(this);
         int delay = MacroPrefs.getStepDelayMs(this);
         String trigger = MacroPrefs.formatTriggerLabel(this);
+        String f5Trigger = MacroPrefs.formatAltVTriggerLabel(this);
         int runs = MacroPrefs.getRunCount(this);
         String lastEngine = MacroPrefs.getLastEngine(this);
 
         masterSwitch.setChecked(masterOn);
         if (altVSwitch != null) {
             altVSwitch.setChecked(altVOn);
+        }
+        if (f5AltVSwitch != null) {
+            f5AltVSwitch.setChecked(f5On);
         }
         toastSwitch.setChecked(MacroPrefs.isToastFeedback(this));
         if (chromePassSwitch != null) {
@@ -240,11 +302,18 @@ public class MainActivity extends Activity {
         delaySeekBar.setProgress(delay);
         delayValueView.setText(delay + " ms");
         triggerBadgeView.setText(trigger);
-        pipelineSummaryView.setText(
-                altVOn
-                        ? "Press [" + trigger + "]  →  1. Ctrl+A  →  2. Ctrl+C  →  3. Alt+V  (" + delay + "ms)"
-                        : "Press [" + trigger + "]  →  1. Ctrl+A  →  2. Ctrl+C  (" + delay + "ms)"
-        );
+        if (f5TriggerBadgeView != null) {
+            f5TriggerBadgeView.setText(f5Trigger);
+        }
+
+        String line1 = altVOn
+                ? "[" + trigger + "] → 1. Ctrl+A → 2. Ctrl+C → 3. Alt+V (" + delay + "ms)"
+                : "[" + trigger + "] → 1. Ctrl+A → 2. Ctrl+C (" + delay + "ms)";
+        String line2 = f5On
+                ? "\n[" + f5Trigger + "] → Alt+V (direct)"
+                : "\n[" + f5Trigger + "] → Off";
+        pipelineSummaryView.setText(line1 + line2);
+
         runStatsView.setText(
                 "Runs: " + runs + (lastEngine.isEmpty() ? "" : " · " + lastEngine)
         );
@@ -255,18 +324,18 @@ public class MainActivity extends Activity {
             serviceStatusBadge.setBackground(roundedRect("#DCFCE7", "#86EFAC", 999));
             serviceStatusDetail.setText(
                     "Googlebook OS System-Wide Accessibility + Input Bridge is ON! Pressing " + trigger
-                            + " in ANY Googlebook app (CDK CRM, Chrome, Notes, Docs, desktop apps) runs "
-                            + (altVOn ? "1) Ctrl+A → 2) Ctrl+C → 3) Alt+V" : "1) Ctrl+A → 2) Ctrl+C")
-                            + " without changing your active keyboard."
+                            + " runs " + (altVOn ? "Ctrl+A → Ctrl+C → Alt+V" : "Ctrl+A → Ctrl+C")
+                            + (f5On ? " and pressing " + f5Trigger + " runs Alt+V" : "")
+                            + " across ANY Googlebook app (CDK CRM, Chrome, Notes, Docs, desktop apps) without changing your active keyboard."
             );
         } else {
             serviceStatusBadge.setText("SETUP REQUIRED (2 TAPS)");
             serviceStatusBadge.setTextColor(Color.parseColor("#B45309"));
             serviceStatusBadge.setBackground(roundedRect("#FEF3C7", "#FCD34D", 999));
             serviceStatusDetail.setText(
-                    "To make " + trigger + " work outside Chrome across ALL Googlebook OS apps:\n"
+                    "To make " + trigger + " and " + f5Trigger + " work outside Chrome across ALL Googlebook OS apps:\n"
                             + "1. If Googlebook OS grays out the Accessibility toggle (\"Restricted setting\"), tap Step 1 below → ⋮ (top right) → Allow restricted settings.\n"
-                            + "2. Tap Step 2 below and turn ON \"F4 Select, Copy & Alt+V (Googlebook OS)\"."
+                            + "2. Tap Step 2 below and turn ON \"F4 (Select/Copy/Alt+V) & F5 (Alt+V) — Googlebook OS\"."
             );
         }
 
@@ -278,7 +347,7 @@ public class MainActivity extends Activity {
                 String backend = KeyInjectorClient.getLastBackendInfo();
                 hwInjectorDetail.setText(
                         "Full OS Hardware Keystroke Injector is running (" + backend + ")! "
-                                + "Injecting genuine OS-level Ctrl+A, Ctrl+C, and Alt+V hardware keys across 100% of Googlebook windows, Linux Apps Lab, and global shortcuts."
+                                + "Injecting genuine OS-level Ctrl+A, Ctrl+C, and Alt+V hardware keys for both F4 and F5 across 100% of Googlebook windows, Linux Apps Lab, and global shortcuts."
                 );
             } else {
                 hwInjectorBadge.setText("OPTIONAL POWER MODE");
@@ -309,11 +378,11 @@ public class MainActivity extends Activity {
         titleRow.setGravity(Gravity.CENTER_VERTICAL);
 
         TextView keyIcon = new TextView(this);
-        keyIcon.setText("F4");
+        keyIcon.setText("F4·F5");
         keyIcon.setTextColor(Color.WHITE);
         keyIcon.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        keyIcon.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
-        keyIcon.setPadding(dp(14), dp(8), dp(14), dp(8));
+        keyIcon.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        keyIcon.setPadding(dp(12), dp(8), dp(12), dp(8));
         keyIcon.setBackground(roundedRect("#2563EB", "#1D4ED8", 10));
         titleRow.addView(keyIcon);
 
@@ -326,14 +395,14 @@ public class MainActivity extends Activity {
         titleCol.setLayoutParams(titleColLp);
 
         TextView appTitle = new TextView(this);
-        appTitle.setText("F4 → Ctrl+A → Ctrl+C → Alt+V");
+        appTitle.setText("F4 (Select/Copy/Alt+V) & F5 (Alt+V)");
         appTitle.setTextColor(Color.parseColor("#0F172A"));
         appTitle.setTypeface(Typeface.DEFAULT_BOLD);
-        appTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 19);
+        appTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
         titleCol.addView(appTitle);
 
         TextView appSubtitle = new TextView(this);
-        appSubtitle.setText("Lenovo Googlebook OS (v2.0.0) · System-Wide Across All Apps");
+        appSubtitle.setText("Lenovo Googlebook OS (v2.1.0) · System-Wide Across All Apps");
         appSubtitle.setTextColor(Color.parseColor("#475569"));
         appSubtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         titleCol.addView(appSubtitle);
@@ -363,7 +432,7 @@ public class MainActivity extends Activity {
 
         container.addView(headerCard);
 
-        // 2. Googlebook OS System-Wide Activation Card (Works Outside Chrome Across All Apps!)
+        // 2. Googlebook OS System-Wide Activation Card
         LinearLayout statusCard = createCard();
 
         LinearLayout statusHeader = new LinearLayout(this);
@@ -417,7 +486,7 @@ public class MainActivity extends Activity {
             } catch (Exception e) {
                 Toast.makeText(
                         this,
-                        "Open Googlebook Settings → Apps → F4 Select & Copy → ⋮ → Allow restricted settings",
+                        "Open Googlebook Settings → Apps → F4 & F5 Macro → ⋮ → Allow restricted settings",
                         Toast.LENGTH_LONG
                 ).show();
             }
@@ -436,7 +505,7 @@ public class MainActivity extends Activity {
             } catch (Exception e) {
                 Toast.makeText(
                         this,
-                        "Open Googlebook Settings → Accessibility → F4 Select, Copy & Alt+V (Googlebook OS)",
+                        "Open Googlebook Settings → Accessibility → F4 (Select/Copy/Alt+V) & F5 (Alt+V)",
                         Toast.LENGTH_LONG
                 ).show();
             }
@@ -445,8 +514,8 @@ public class MainActivity extends Activity {
 
         TextView googlebookNote = new TextView(this);
         googlebookNote.setText(
-                "• Works With Any Active Keyboard: Uses Android 17's parallel AccessibilityInputConnection bridge (FLAG_INPUT_METHOD_EDITOR) — keep your normal physical keyboard & Gboard active at all times!\n"
-                        + "• Lenovo Googlebook Top-Row F4 Tip: Press Fn + Esc once to lock top-row function keys (F1–F12) so tapping F4 fires in a single press, or use \"Record Custom Key\" below."
+                "• Works With Any Active Keyboard: Uses Android 17's parallel AccessibilityInputConnection bridge (FLAG_INPUT_METHOD_EDITOR) — keep your normal physical keyboard & Gboard active!\n"
+                        + "• Lenovo Googlebook Top-Row F4 & F5 Tip: Press Fn + Esc once to lock top-row function keys (F1–F12) so tapping F4 or F5 fires in a single press."
         );
         googlebookNote.setTextColor(Color.parseColor("#475569"));
         googlebookNote.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
@@ -459,7 +528,7 @@ public class MainActivity extends Activity {
 
         container.addView(statusCard);
 
-        // 3. Optional Full OS Hardware Keystroke Injector Card (Wireless Debugging / Googlebook Terminal)
+        // 3. Optional Full OS Hardware Keystroke Injector Card
         LinearLayout hwCard = createCard();
         LinearLayout hwHeader = new LinearLayout(this);
         hwHeader.setOrientation(LinearLayout.HORIZONTAL);
@@ -500,7 +569,7 @@ public class MainActivity extends Activity {
             String cmd = KeyInjectorClient.buildGooglebookActivationCommand(this);
             ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
             if (cm != null) {
-                cm.setPrimaryClip(ClipData.newPlainText("Googlebook F4 Injector Command", cmd));
+                cm.setPrimaryClip(ClipData.newPlainText("Googlebook F4/F5 Injector Command", cmd));
             }
             Toast.makeText(
                     this,
@@ -534,7 +603,7 @@ public class MainActivity extends Activity {
         sbHeader.setOrientation(LinearLayout.HORIZONTAL);
         sbHeader.setGravity(Gravity.CENTER_VERTICAL);
 
-        TextView sbTitle = createSectionTitle("Live Test Text Window");
+        TextView sbTitle = createSectionTitle("Live F4 & F5 Test Window");
         sbTitle.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         sbHeader.addView(sbTitle);
 
@@ -545,7 +614,7 @@ public class MainActivity extends Activity {
         sandboxCard.addView(sbHeader);
 
         TextView sbHint = new TextView(this);
-        sbHint.setText("Click inside the box below, type anything, and press F4 on your Lenovo Googlebook:");
+        sbHint.setText("Click inside the box below and press F4 (Ctrl+A → Ctrl+C → Alt+V) or F5 (Alt+V):");
         sbHint.setTextColor(Color.parseColor("#475569"));
         sbHint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         LinearLayout.LayoutParams sbHintLp = new LinearLayout.LayoutParams(
@@ -558,10 +627,9 @@ public class MainActivity extends Activity {
 
         sandboxEditText = new EditText(this);
         sandboxEditText.setText(
-                "Click inside this active text window on your Lenovo Googlebook and press F4!\n"
-                        + "1) Ctrl+A selects all text in the active window.\n"
-                        + "2) Ctrl+C copies it straight to your Googlebook clipboard.\n"
-                        + "3) Alt+V automatically fires right after Ctrl+C across ANY Googlebook OS app!"
+                "Click inside this active text window on your Lenovo Googlebook!\n"
+                        + "• Press F4 → 1) Ctrl+A → 2) Ctrl+C → 3) Alt+V\n"
+                        + "• Press F5 → Alt+V directly across ANY Googlebook OS app!"
         );
         sandboxEditText.setTextColor(Color.parseColor("#0F172A"));
         sandboxEditText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
@@ -591,20 +659,30 @@ public class MainActivity extends Activity {
         sbBtnsLp.topMargin = dp(10);
         sbButtons.setLayoutParams(sbBtnsLp);
 
-        Button simBtn = createStyledButton("Simulate F4 Now", true);
+        Button simBtn = createStyledButton("Simulate F4", true);
         LinearLayout.LayoutParams simLp = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
         );
-        simLp.setMarginEnd(dp(6));
+        simLp.setMarginEnd(dp(4));
         simBtn.setLayoutParams(simLp);
         simBtn.setOnClickListener(v -> runLocalSandboxMacro());
         sbButtons.addView(simBtn);
 
-        Button verifyClipBtn = createStyledButton("Verify Clipboard", false);
+        Button simF5Btn = createStyledButton("Simulate F5 (Alt+V)", false);
+        LinearLayout.LayoutParams simF5Lp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+        );
+        simF5Lp.setMarginStart(dp(4));
+        simF5Lp.setMarginEnd(dp(4));
+        simF5Btn.setLayoutParams(simF5Lp);
+        simF5Btn.setOnClickListener(v -> runLocalSandboxAltVOnly());
+        sbButtons.addView(simF5Btn);
+
+        Button verifyClipBtn = createStyledButton("Verify Clip", false);
         LinearLayout.LayoutParams verLp = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
         );
-        verLp.setMarginStart(dp(6));
+        verLp.setMarginStart(dp(4));
         verifyClipBtn.setLayoutParams(verLp);
         verifyClipBtn.setOnClickListener(v -> {
             ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
@@ -640,10 +718,11 @@ public class MainActivity extends Activity {
 
         container.addView(sandboxCard);
 
-        // 5. Trigger Key & Sequence Timing Customization Card
+        // 5. Trigger Keys & Sequence Options Card
         LinearLayout settingsCard = createCard();
-        settingsCard.addView(createSectionTitle("Trigger Key & Sequence Options"));
+        settingsCard.addView(createSectionTitle("Trigger Keys & Sequence Options"));
 
+        // F4 Row
         LinearLayout trigRow = new LinearLayout(this);
         trigRow.setOrientation(LinearLayout.HORIZONTAL);
         trigRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -654,7 +733,7 @@ public class MainActivity extends Activity {
         trigRow.setLayoutParams(trLp);
 
         TextView trigLabel = new TextView(this);
-        trigLabel.setText("Active Trigger Key:");
+        trigLabel.setText("Select+Copy Key:");
         trigLabel.setTextColor(Color.parseColor("#0F172A"));
         trigLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         trigRow.addView(trigLabel);
@@ -675,11 +754,14 @@ public class MainActivity extends Activity {
         spacer.setLayoutParams(new LinearLayout.LayoutParams(0, 1, 1f));
         trigRow.addView(spacer);
 
-        recordKeyButton = createStyledButton("Record Custom Key", false);
+        recordKeyButton = createStyledButton("Record Key", false);
         recordKeyButton.setOnClickListener(v -> {
-            boolean next = !MacroPrefs.isRecordingKey();
-            MacroPrefs.setRecordingKey(next);
-            recordKeyButton.setText(next ? "Press any key…" : "Record Custom Key");
+            boolean startRec = MacroPrefs.getRecordingTarget() != MacroPrefs.RECORD_TARGET_F4;
+            MacroPrefs.setRecordingTarget(startRec ? MacroPrefs.RECORD_TARGET_F4 : MacroPrefs.RECORD_TARGET_NONE);
+            recordKeyButton.setText(startRec ? "Press any key…" : "Record Key");
+            if (recordF5KeyButton != null) {
+                recordF5KeyButton.setText("Record Key");
+            }
         });
         trigRow.addView(recordKeyButton);
 
@@ -690,13 +772,97 @@ public class MainActivity extends Activity {
         rbLp.setMarginStart(dp(8));
         resetBtn.setLayoutParams(rbLp);
         resetBtn.setOnClickListener(v -> {
-            MacroPrefs.setRecordingKey(false);
-            recordKeyButton.setText("Record Custom Key");
+            MacroPrefs.setRecordingTarget(MacroPrefs.RECORD_TARGET_NONE);
+            recordKeyButton.setText("Record Key");
             MacroPrefs.resetTriggerToF4(this);
             refreshUiState();
         });
         trigRow.addView(resetBtn);
         settingsCard.addView(trigRow);
+
+        // F5 -> Alt+V Row
+        LinearLayout f5TrigRow = new LinearLayout(this);
+        f5TrigRow.setOrientation(LinearLayout.HORIZONTAL);
+        f5TrigRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams f5TrLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        f5TrLp.topMargin = dp(12);
+        f5TrigRow.setLayoutParams(f5TrLp);
+
+        TextView f5TrigLabel = new TextView(this);
+        f5TrigLabel.setText("Direct Alt+V Key:");
+        f5TrigLabel.setTextColor(Color.parseColor("#0F172A"));
+        f5TrigLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        f5TrigRow.addView(f5TrigLabel);
+
+        f5TriggerBadgeView = new TextView(this);
+        f5TriggerBadgeView.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        f5TriggerBadgeView.setTextColor(Color.WHITE);
+        f5TriggerBadgeView.setBackground(roundedRect("#0F766E", "#115E59", 6));
+        f5TriggerBadgeView.setPadding(dp(10), dp(4), dp(10), dp(4));
+        LinearLayout.LayoutParams f5TbLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        f5TbLp.setMarginStart(dp(10));
+        f5TriggerBadgeView.setLayoutParams(f5TbLp);
+        f5TrigRow.addView(f5TriggerBadgeView);
+
+        View f5Spacer = new View(this);
+        f5Spacer.setLayoutParams(new LinearLayout.LayoutParams(0, 1, 1f));
+        f5TrigRow.addView(f5Spacer);
+
+        recordF5KeyButton = createStyledButton("Record Key", false);
+        recordF5KeyButton.setOnClickListener(v -> {
+            boolean startRec = MacroPrefs.getRecordingTarget() != MacroPrefs.RECORD_TARGET_F5;
+            MacroPrefs.setRecordingTarget(startRec ? MacroPrefs.RECORD_TARGET_F5 : MacroPrefs.RECORD_TARGET_NONE);
+            recordF5KeyButton.setText(startRec ? "Press any key…" : "Record Key");
+            if (recordKeyButton != null) {
+                recordKeyButton.setText("Record Key");
+            }
+        });
+        f5TrigRow.addView(recordF5KeyButton);
+
+        Button resetF5Btn = createStyledButton("Reset F5", false);
+        LinearLayout.LayoutParams rf5Lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        rf5Lp.setMarginStart(dp(8));
+        resetF5Btn.setLayoutParams(rf5Lp);
+        resetF5Btn.setOnClickListener(v -> {
+            MacroPrefs.setRecordingTarget(MacroPrefs.RECORD_TARGET_NONE);
+            recordF5KeyButton.setText("Record Key");
+            MacroPrefs.resetAltVTriggerToF5(this);
+            refreshUiState();
+        });
+        f5TrigRow.addView(resetF5Btn);
+        settingsCard.addView(f5TrigRow);
+
+        // Standalone F5 -> Alt+V Enable toggle row
+        LinearLayout f5EnableRow = new LinearLayout(this);
+        f5EnableRow.setOrientation(LinearLayout.HORIZONTAL);
+        f5EnableRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams f5EnLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        f5EnLp.topMargin = dp(14);
+        f5EnableRow.setLayoutParams(f5EnLp);
+
+        TextView f5EnableLabel = new TextView(this);
+        f5EnableLabel.setText("Enable F5 → Alt+V standalone hotkey");
+        f5EnableLabel.setTextColor(Color.parseColor("#0F172A"));
+        f5EnableLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        f5EnableLabel.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        f5EnableRow.addView(f5EnableLabel);
+
+        f5AltVSwitch = new Switch(this);
+        f5AltVSwitch.setChecked(MacroPrefs.isF5AltVEnabled(this));
+        f5AltVSwitch.setOnCheckedChangeListener((btn, isChecked) -> {
+            MacroPrefs.setF5AltVEnabled(MainActivity.this, isChecked);
+            refreshUiState();
+        });
+        f5EnableRow.addView(f5AltVSwitch);
+        settingsCard.addView(f5EnableRow);
 
         // Delay slider row
         LinearLayout delayHeader = new LinearLayout(this);
@@ -708,7 +874,7 @@ public class MainActivity extends Activity {
         delayHeader.setLayoutParams(dhLp);
 
         TextView delayTitle = new TextView(this);
-        delayTitle.setText("Pause between Ctrl+A, Ctrl+C, and Alt+V:");
+        delayTitle.setText("Pause between F4 steps (Ctrl+A, Ctrl+C, Alt+V):");
         delayTitle.setTextColor(Color.parseColor("#0F172A"));
         delayTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         delayTitle.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -753,7 +919,7 @@ public class MainActivity extends Activity {
         altVRow.setLayoutParams(altVLp);
 
         TextView altVLabel = new TextView(this);
-        altVLabel.setText("Step 3: Automatically perform Alt+V after Ctrl+C");
+        altVLabel.setText("F4 Step 3: Also perform Alt+V automatically after Ctrl+C");
         altVLabel.setTextColor(Color.parseColor("#0F172A"));
         altVLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         altVLabel.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -779,7 +945,7 @@ public class MainActivity extends Activity {
         chromeRow.setLayoutParams(chrLp);
 
         TextView chromeLabel = new TextView(this);
-        chromeLabel.setText("Let Chrome Extension handle F4 when Chrome is focused (optional)");
+        chromeLabel.setText("Let Chrome Extension handle F4/F5 when Chrome is focused (optional)");
         chromeLabel.setTextColor(Color.parseColor("#0F172A"));
         chromeLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         chromeLabel.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -803,7 +969,7 @@ public class MainActivity extends Activity {
         toastRow.setLayoutParams(tstLp);
 
         TextView toastLabel = new TextView(this);
-        toastLabel.setText("Show confirmation toast when F4 runs sequence");
+        toastLabel.setText("Show confirmation toast when F4 or F5 runs");
         toastLabel.setTextColor(Color.parseColor("#0F172A"));
         toastLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         toastLabel.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));

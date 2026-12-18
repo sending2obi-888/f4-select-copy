@@ -12,8 +12,8 @@
  * regardless of which keyboard layout is active.
  */
 (() => {
-  if (window.__f4SelectCopyV13Installed) return;
-  window.__f4SelectCopyV13Installed = true;
+  if (window.__f4SelectCopyV21Installed) return;
+  window.__f4SelectCopyV21Installed = true;
 
   const DEFAULT_CACHE = {
     enabled: true,
@@ -24,6 +24,12 @@
     requireShift: false,
     stepDelayMs: 40,
     enableAltV: true,
+    enableF5AltV: true,
+    altVTriggerCode: 'F5',
+    altVTriggerKey: 'F5',
+    altVRequireCtrl: false,
+    altVRequireAlt: false,
+    altVRequireShift: false,
     allowInPasswordFields: false,
     forceNativeKeystrokes: false
   };
@@ -70,6 +76,23 @@
     if (Boolean(e.ctrlKey) !== Boolean(cachedSettings.requireCtrl)) return false;
     if (Boolean(e.altKey) !== Boolean(cachedSettings.requireAlt)) return false;
     if (Boolean(e.shiftKey) !== Boolean(cachedSettings.requireShift)) return false;
+
+    return true;
+  }
+
+  function matchesAltVTrigger(e) {
+    if (!cachedSettings.enabled || cachedSettings.enableF5AltV === false) return false;
+    if (e.isComposing || e.keyCode === 229 || e.key === 'Process') return false;
+
+    const trigCode = cachedSettings.altVTriggerCode || 'F5';
+    const trigKey = cachedSettings.altVTriggerKey || 'F5';
+    const codeMatch = Boolean(trigCode && e.code === trigCode);
+    const keyMatch = Boolean(trigKey && e.key === trigKey);
+    if (!codeMatch && !keyMatch) return false;
+
+    if (Boolean(e.ctrlKey) !== Boolean(cachedSettings.altVRequireCtrl)) return false;
+    if (Boolean(e.altKey) !== Boolean(cachedSettings.altVRequireAlt)) return false;
+    if (Boolean(e.shiftKey) !== Boolean(cachedSettings.altVRequireShift)) return false;
 
     return true;
   }
@@ -330,17 +353,32 @@
     } catch (_) {}
   }
 
+  function executeStandaloneAltV(doc, targetEl) {
+    try {
+      chrome.runtime.sendMessage({ type: 'EXECUTE_STANDALONE_ALT_V', force: true }, (resp) => {
+        if (chrome.runtime?.lastError || !resp?.ok) {
+          dispatchLocalFallbackAltV(doc, targetEl);
+        }
+      });
+    } catch (_) {
+      dispatchLocalFallbackAltV(doc, targetEl);
+    }
+  }
+
   function onCaptureKeyDown(e) {
     if (document.documentElement?.dataset?.f4RecordingKey === 'true') {
       return;
     }
 
-    // Never intercept our own Step 3 Alt+V or Step 1/2 Ctrl+A / Ctrl+C
-    if (!matchesTrigger(e)) {
+    const isF4Seq = matchesTrigger(e);
+    const isF5AltV = !isF4Seq && matchesAltVTrigger(e);
+
+    // Never intercept our own Alt+V or Ctrl+A / Ctrl+C
+    if (!isF4Seq && !isF5AltV) {
       return;
     }
 
-    const token = e.code || e.key || 'F4';
+    const token = e.code || e.key || (isF5AltV ? 'F5' : 'F4');
     const isRepeat = e.repeat || suppressedKeyUps.has(token);
     suppressedKeyUps.add(token);
 
@@ -356,6 +394,11 @@
     const ownerWin = ownerDoc.defaultView || window;
     const delay = Math.max(0, Number(cachedSettings.stepDelayMs ?? 40));
     const targetEl = resolveTargetFromEventAndDom(e, ownerDoc);
+
+    if (isF5AltV) {
+      executeStandaloneAltV(ownerDoc, targetEl);
+      return;
+    }
 
     // Path A: Canvas / Citrix / Google Docs / Cross-origin iframe / Forced Native Mode
     // Runs all 3 steps (Ctrl+A -> delay -> Ctrl+C -> delay -> Alt+V) natively via C++ Input.dispatchKeyEvent
@@ -410,7 +453,7 @@
 
   function onCaptureKeyUp(e) {
     const token = e.code || e.key || 'F4';
-    if (suppressedKeyUps.has(token) || matchesTrigger(e)) {
+    if (suppressedKeyUps.has(token) || matchesTrigger(e) || matchesAltVTrigger(e)) {
       suppressedKeyUps.delete(token);
       e.preventDefault();
       e.stopPropagation();

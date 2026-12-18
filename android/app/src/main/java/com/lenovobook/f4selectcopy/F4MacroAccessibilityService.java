@@ -34,15 +34,9 @@ import java.util.List;
  * Jetpack Compose, Flutter, WebViews, and Linux Apps Lab windows) WITHOUT switching or changing
  * the user's active keyboard!
  *
- * Triple-Engine Execution Pipeline when F4 is pressed:
- *   1. OS Hardware KeyInjectorDaemon (if active on 127.0.0.1:45454):
- *      Injects kernel/WindowManager-level InputManager KeyEvents (Ctrl+A -> Ctrl+C -> Alt+V) globally.
- *   2. Android 13–17 AccessibilityInputConnection Bridge (FLAG_INPUT_METHOD_EDITOR — Zero ADB, Zero Root,
- *      Zero Keyboard Change):
- *      Attaches a non-intrusive parallel AccessibilityInputConnection to the active window in any app
- *      and dispatches genuine Ctrl+A -> Ctrl+C -> Alt+V KeyEvents + context menu actions + clipboard verify.
- *   3. Multi-Display Desktop Accessibility Tree Engine (getWindowsOnAllDisplays()):
- *      Traverses freeform Googlebook desktop windows across all monitors for non-IME / read-only views.
+ * Hotkeys:
+ *   - F4 (default): 1) Ctrl+A (Select All) -> 2) Ctrl+C (Copy) -> 3) Alt+V
+ *   - F5 (default): Alt+V directly
  */
 public class F4MacroAccessibilityService extends AccessibilityService {
 
@@ -83,7 +77,7 @@ public class F4MacroAccessibilityService extends AccessibilityService {
 
     @Override
     public void onAccessibilityEvent(AccessibilityEvent event) {
-        // Focus and active InputConnection are queried on-demand when F4 is pressed (zero idle CPU drain).
+        // Focus and active InputConnection are queried on-demand when F4 or F5 is pressed (zero idle CPU drain).
     }
 
     @Override
@@ -111,29 +105,47 @@ public class F4MacroAccessibilityService extends AccessibilityService {
         int keyCode = event.getKeyCode();
         int scanCode = event.getScanCode();
 
-        // Capture any physical Googlebook key (even top-row system keys) when user taps "Record Custom Key"
-        if (MacroPrefs.isRecordingKey()) {
+        // Capture any physical Googlebook key when user taps "Record Custom Key" for F4 or F5
+        int recordTarget = MacroPrefs.getRecordingTarget();
+        if (recordTarget != MacroPrefs.RECORD_TARGET_NONE) {
             if (action == KeyEvent.ACTION_DOWN) {
                 if (MacroPrefs.isModifierOnlyKey(keyCode)) {
                     return false;
                 }
                 suppressedKeyCode = keyCode;
                 suppressedScanCode = scanCode;
-                MacroPrefs.setRecordingKey(false);
-                MacroPrefs.setTriggerKeyWithScanCode(
-                        this,
-                        keyCode,
-                        scanCode,
-                        event.isCtrlPressed(),
-                        event.isAltPressed(),
-                        event.isShiftPressed()
-                );
-                String recorded = MacroPrefs.formatTriggerLabel(this);
+                MacroPrefs.setRecordingTarget(MacroPrefs.RECORD_TARGET_NONE);
+
+                String recorded;
+                String actionDesc;
+                if (recordTarget == MacroPrefs.RECORD_TARGET_F5) {
+                    MacroPrefs.setAltVTriggerKeyWithScanCode(
+                            this,
+                            keyCode,
+                            scanCode,
+                            event.isCtrlPressed(),
+                            event.isAltPressed(),
+                            event.isShiftPressed()
+                    );
+                    recorded = MacroPrefs.formatAltVTriggerLabel(this);
+                    actionDesc = "Alt+V trigger";
+                } else {
+                    MacroPrefs.setTriggerKeyWithScanCode(
+                            this,
+                            keyCode,
+                            scanCode,
+                            event.isCtrlPressed(),
+                            event.isAltPressed(),
+                            event.isShiftPressed()
+                    );
+                    recorded = MacroPrefs.formatTriggerLabel(this);
+                    actionDesc = "Select+Copy trigger";
+                }
                 MacroPrefs.notifyKeyObserved(
                         this,
-                        "Recorded trigger: " + recorded + " (keyCode=" + keyCode + ", scanCode=" + scanCode + ")"
+                        "Recorded " + actionDesc + ": " + recorded + " (keyCode=" + keyCode + ", scanCode=" + scanCode + ")"
                 );
-                Toast.makeText(this, "Trigger updated to " + recorded, Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, actionDesc + " updated to " + recorded, Toast.LENGTH_SHORT).show();
                 return true;
             }
             if (action == KeyEvent.ACTION_UP
@@ -153,7 +165,10 @@ public class F4MacroAccessibilityService extends AccessibilityService {
             return true;
         }
 
-        if (!MacroPrefs.matchesTriggerEvent(this, event)) {
+        boolean matchesF4Sequence = MacroPrefs.matchesTriggerEvent(this, event);
+        boolean matchesF5AltV = !matchesF4Sequence && MacroPrefs.matchesAltVTriggerEvent(this, event);
+
+        if (!matchesF4Sequence && !matchesF5AltV) {
             return false;
         }
 
@@ -166,12 +181,70 @@ public class F4MacroAccessibilityService extends AccessibilityService {
             suppressedKeyCode = keyCode;
             suppressedScanCode = scanCode;
             if (event.getRepeatCount() == 0 && !isRunningSequence) {
-                dispatchSystemWideMacro();
+                if (matchesF5AltV) {
+                    dispatchSystemWideAltVOnly();
+                } else {
+                    dispatchSystemWideMacro();
+                }
             }
             return true;
         }
 
         return true;
+    }
+
+    /**
+     * Standalone F5 -> Alt+V execution across ANY app in Googlebook OS.
+     */
+    private void dispatchSystemWideAltVOnly() {
+        isRunningSequence = true;
+        final String trigLabel = MacroPrefs.formatAltVTriggerLabel(this);
+
+        // Engine 1: Try Privileged OS Hardware KeyInjectorDaemon (127.0.0.1:45454) first
+        KeyInjectorClient.tryRunAltVOnlyAsync(handledByDaemon -> {
+            if (handledByDaemon) {
+                notifyInternalAltVListeners("f5-standalone");
+                try {
+                    MacroPrefs.recordExecution(this, "googlebook-hw-f5-altv");
+                    if (MacroPrefs.isToastFeedback(this)) {
+                        Toast.makeText(this, trigLabel + " → Alt+V", Toast.LENGTH_SHORT).show();
+                    }
+                } finally {
+                    isRunningSequence = false;
+                }
+                return;
+            }
+
+            // Engine 2 + 3: Zero-ADB Native Googlebook OS AccessibilityInputConnection + Multi-Display Tree
+            try {
+                boolean sentAltVKey = false;
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    sentAltVKey = Api33InputBridge.performAltV(F4MacroAccessibilityService.this);
+                }
+                boolean clickedUi = false;
+                if (!sentAltVKey) {
+                    clickedUi = clickAltVShortcutAcrossDisplays();
+                }
+                notifyInternalAltVListeners("f5-standalone");
+                MacroPrefs.recordExecution(
+                        this,
+                        sentAltVKey ? "googlebook-ic-f5-altv" : "googlebook-a11y-f5-altv"
+                );
+                if (MacroPrefs.isToastFeedback(this)) {
+                    if (sentAltVKey || clickedUi) {
+                        Toast.makeText(this, trigLabel + " → Alt+V", Toast.LENGTH_SHORT).show();
+                    } else {
+                        Toast.makeText(
+                                this,
+                                trigLabel + " → Alt+V (focus a window/input or enable Full OS Key Injector for global hotkeys)",
+                                Toast.LENGTH_SHORT
+                        ).show();
+                    }
+                }
+            } finally {
+                isRunningSequence = false;
+            }
+        });
     }
 
     private void dispatchSystemWideMacro() {
@@ -180,11 +253,10 @@ public class F4MacroAccessibilityService extends AccessibilityService {
         final boolean runAltV = MacroPrefs.isEnableAltV(this);
 
         // Engine 1: Try Privileged OS Hardware KeyInjectorDaemon (127.0.0.1:45454) first.
-        // If not running, loopback refuses connection in <0.5ms and falls through to Engine 2 & 3!
         KeyInjectorClient.tryRunMacroAsync(delayMs, runAltV, handledByDaemon -> {
             if (handledByDaemon) {
                 if (runAltV) {
-                    notifyInternalAltVListeners();
+                    notifyInternalAltVListeners("f4-step3");
                 }
                 finishSequence(
                         true,
@@ -206,9 +278,8 @@ public class F4MacroAccessibilityService extends AccessibilityService {
         final AccessibilityNodeInfo targetNode = findActiveEditableOrFocusedTextNode();
 
         if (!hasIc && targetNode == null) {
-            // Even with no editable text field focused, still fire Alt+V UI shortcut if enabled
             if (runAltV && clickAltVShortcutAcrossDisplays()) {
-                notifyInternalAltVListeners();
+                notifyInternalAltVListeners("f4-step3");
                 finishSequence(false, true, 0, "googlebook-a11y-altv");
                 return;
             }
@@ -232,9 +303,7 @@ public class F4MacroAccessibilityService extends AccessibilityService {
             initialSnapshot = Api33InputBridge.readAllSurroundingText(this);
         }
 
-        // =====================================================================
         // ACTION 1: Ctrl + A (Select All in active Googlebook window)
-        // =====================================================================
         if (hasIc) {
             Api33InputBridge.performSelectAll(this);
         }
@@ -247,9 +316,7 @@ public class F4MacroAccessibilityService extends AccessibilityService {
 
         final String fallbackInitialSnapshot = initialSnapshot;
 
-        // =====================================================================
         // ACTION 2: Ctrl + C (Copy after configured sequence pause)
-        // =====================================================================
         mainHandler.postDelayed(() -> {
             String selectedSnapshot = "";
             if (hasIc && !isPasswordField) {
@@ -302,9 +369,7 @@ public class F4MacroAccessibilityService extends AccessibilityService {
                     return;
                 }
 
-                // =====================================================================
                 // ACTION 3: Alt + V (after configured sequence pause)
-                // =====================================================================
                 mainHandler.postDelayed(() -> {
                     try {
                         boolean sentAltVKey = false;
@@ -314,7 +379,7 @@ public class F4MacroAccessibilityService extends AccessibilityService {
                         if (!sentAltVKey) {
                             clickAltVShortcutAcrossDisplays();
                         }
-                        notifyInternalAltVListeners();
+                        notifyInternalAltVListeners("f4-step3");
                         finishSequence(
                                 didCopy,
                                 true,
@@ -332,15 +397,16 @@ public class F4MacroAccessibilityService extends AccessibilityService {
     private void finishSequence(boolean didCopy, boolean didAltV, int charCount, String engineName) {
         try {
             MacroPrefs.recordExecution(this, engineName);
+            String trig = MacroPrefs.formatTriggerLabel(this);
             if (MacroPrefs.isToastFeedback(this)) {
                 String countSuffix = charCount >= 0 ? " (" + charCount + " chars)" : "";
                 String msg;
                 if (didCopy && didAltV) {
-                    msg = "F4 → Ctrl+A, Ctrl+C" + countSuffix + " & Alt+V";
+                    msg = trig + " → Ctrl+A, Ctrl+C" + countSuffix + " & Alt+V";
                 } else if (didCopy) {
-                    msg = "F4 → Ctrl+A & Ctrl+C" + countSuffix;
+                    msg = trig + " → Ctrl+A & Ctrl+C" + countSuffix;
                 } else {
-                    msg = didAltV ? "F4 → Ctrl+A & Alt+V" : "F4 → Ctrl+A";
+                    msg = didAltV ? trig + " → Ctrl+A & Alt+V" : trig + " → Ctrl+A";
                 }
                 Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
             }
@@ -349,9 +415,10 @@ public class F4MacroAccessibilityService extends AccessibilityService {
         }
     }
 
-    private void notifyInternalAltVListeners() {
+    private void notifyInternalAltVListeners(String source) {
         Intent altVIntent = new Intent(MacroPrefs.ACTION_ALT_V_TRIGGERED);
         altVIntent.setPackage(getPackageName());
+        altVIntent.putExtra(MacroPrefs.EXTRA_ALT_V_SOURCE, source);
         sendBroadcast(altVIntent);
     }
 
@@ -486,7 +553,6 @@ public class F4MacroAccessibilityService extends AccessibilityService {
     }
 
     private AccessibilityNodeInfo findActiveEditableOrFocusedTextNode() {
-        // 1. Direct input focus lookup (drilling into inner WebView / Compose / Flutter child nodes)
         AccessibilityNodeInfo directFocus = findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
         if (directFocus != null) {
             if (supportsTextSelectionOrEditable(directFocus)) {
@@ -496,7 +562,6 @@ public class F4MacroAccessibilityService extends AccessibilityService {
             return inner != null ? inner : directFocus;
         }
 
-        // 2. Multi-display Googlebook OS desktop window traversal (prioritize focused window first, then active)
         List<AccessibilityWindowInfo> allWindows = getAllInteractiveWindows();
         for (int pass = 0; pass < 2; pass++) {
             for (AccessibilityWindowInfo win : allWindows) {
@@ -515,7 +580,6 @@ public class F4MacroAccessibilityService extends AccessibilityService {
             }
         }
 
-        // 3. Active window root fallback
         AccessibilityNodeInfo activeRoot = getRootInActiveWindow();
         if (activeRoot != null) {
             AccessibilityNodeInfo rootInputFocus = activeRoot.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
@@ -557,12 +621,6 @@ public class F4MacroAccessibilityService extends AccessibilityService {
         return null;
     }
 
-    /**
-     * Android 13–17 (Googlebook OS) AccessibilityInputConnection Bridge.
-     *
-     * Uses FLAG_INPUT_METHOD_EDITOR to obtain a parallel AccessibilityInputConnection to ANY
-     * active text window in Googlebook OS WITHOUT switching the active keyboard/IME!
-     */
     @TargetApi(Build.VERSION_CODES.TIRAMISU)
     private static final class Api33InputBridge {
 
@@ -585,14 +643,12 @@ public class F4MacroAccessibilityService extends AccessibilityService {
             InputMethod.AccessibilityInputConnection ic = getConnection(service);
             if (ic == null) return;
             try {
-                // 1. Send Ctrl+A KeyEvent pair for web/CRM/Compose/Flutter editors listening to key events
                 sendModifierKeyCombo(
                         ic,
                         KeyEvent.KEYCODE_CTRL_LEFT,
                         KeyEvent.META_CTRL_ON | KeyEvent.META_CTRL_LEFT_ON,
                         KeyEvent.KEYCODE_A
                 );
-                // 2. Reinforce with native InputConnection selectAll context menu action (idempotent 0..N)
                 ic.performContextMenuAction(android.R.id.selectAll);
             } catch (Throwable ignored) {
             }
@@ -602,14 +658,12 @@ public class F4MacroAccessibilityService extends AccessibilityService {
             InputMethod.AccessibilityInputConnection ic = getConnection(service);
             if (ic == null) return false;
             try {
-                // 1. Send Ctrl+C KeyEvent pair first (before any context action could collapse selection)
                 sendModifierKeyCombo(
                         ic,
                         KeyEvent.KEYCODE_CTRL_LEFT,
                         KeyEvent.META_CTRL_ON | KeyEvent.META_CTRL_LEFT_ON,
                         KeyEvent.KEYCODE_C
                 );
-                // 2. If clipboard hasn't changed synchronously, invoke native android.R.id.copy
                 String currentClip = service.readCurrentClipboardText();
                 if (TextUtils.equals(currentClip, preCopyClipboard)) {
                     ic.performContextMenuAction(android.R.id.copy);

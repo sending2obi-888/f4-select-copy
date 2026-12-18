@@ -73,6 +73,17 @@ public final class KeyInjectorClient {
         });
     }
 
+    public static void tryRunAltVOnlyAsync(final RunCallback callback) {
+        EXECUTOR.execute(() -> {
+            String resp = sendLine(KeyInjectorDaemon.PROTOCOL_TAG + " ALTV", 450);
+            final boolean ok = resp != null && resp.startsWith("OK");
+            sLastKnownActive = ok;
+            if (callback != null) {
+                MAIN_HANDLER.post(() -> callback.onComplete(ok));
+            }
+        });
+    }
+
     /**
      * Generates the 1-line Googlebook Linux Terminal / ADB activation command that:
      *   1. Unlocks Android 17 "Restricted settings" for F4 Select & Copy
