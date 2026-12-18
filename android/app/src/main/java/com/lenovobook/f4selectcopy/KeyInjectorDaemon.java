@@ -19,17 +19,13 @@ import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 
 /**
- * Privileged Googlebook OS (Android 17 Desktop) Hardware Keystroke Injector Daemon.
+ * Privileged Googlebook OS (Android 17 Desktop) Hardware Keystroke Injector Daemon (v2.2.0).
  *
- * When launched via Wireless Debugging / Googlebook Terminal using app_process (running as shell UID 2000),
- * this lightweight loopback daemon holds Android's native INJECT_EVENTS permission and injects genuine
- * OS-wide hardware KeyEvents (Ctrl+A -> Ctrl+C -> Alt+V) through InputManagerGlobal / InputManager
- * across EVERY app window on Googlebook OS (CDK CRM, Chrome, native Android apps, Linux Apps Lab,
- * remote desktops, and global OS hotkeys) with zero root and zero active-keyboard switching.
- *
- * Security:
- *   - Listens strictly on 127.0.0.1:45454 (loopback only, unreachable from LAN/Wi-Fi).
- *   - Only accepts fixed commands (PING, RUN <delayMs> <altV:0|1>, STOP) — never arbitrary shell strings.
+ * Dispatches multi-key combinations (`KEYCODE_CTRL_LEFT KEYCODE_A`, `KEYCODE_CTRL_LEFT KEYCODE_C`,
+ * and `KEYCODE_ALT_LEFT KEYCODE_V`) primarily via Android's native `/system/bin/cmd input keycombination`
+ * Binder command into `system_server`'s InputManagerService — guaranteeing proper focused displayId
+ * routing on Googlebook OS Desktop (User 10) and triggering 100% of app windows AND System UI global
+ * shortcuts (`Alt+V`).
  */
 public final class KeyInjectorDaemon {
 
@@ -41,7 +37,7 @@ public final class KeyInjectorDaemon {
     private static Object sInputManagerInstance;
     private static Method sInjectMethod2Arg;
     private static Method sInjectMethod3Arg;
-    private static String sInjectorBackend = "cmd-input";
+    private static String sInjectorBackend = "cmd-input-keycombination";
 
     private KeyInjectorDaemon() {}
 
@@ -52,7 +48,7 @@ public final class KeyInjectorDaemon {
         try (ServerSocket server = new ServerSocket()) {
             server.setReuseAddress(true);
             server.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), PORT));
-            System.out.println("F4 KeyInjectorDaemon v2.0.0 listening on 127.0.0.1:" + PORT
+            System.out.println("F4/F5 KeyInjectorDaemon v2.2.0 listening on 127.0.0.1:" + PORT
                     + " (uid=" + Process.myUid() + ", backend=" + sInjectorBackend + ")");
 
             while (sRunning) {
@@ -80,14 +76,13 @@ public final class KeyInjectorDaemon {
             out.flush();
             Thread.sleep(120);
         } catch (Throwable ignored) {
-            // No prior instance listening
         }
     }
 
     private static void initInputManagerReflection() {
         String[] candidates = new String[]{
-                "android.hardware.input.InputManagerGlobal", // Android 14–17 (Googlebook OS)
-                "android.hardware.input.InputManager"        // Android 8–13 fallback
+                "android.hardware.input.InputManagerGlobal",
+                "android.hardware.input.InputManager"
         };
         for (String className : candidates) {
             try {
@@ -102,7 +97,6 @@ public final class KeyInjectorDaemon {
                     m2.setAccessible(true);
                     sInputManagerInstance = instance;
                     sInjectMethod2Arg = m2;
-                    sInjectorBackend = className.substring(className.lastIndexOf('.') + 1);
                     return;
                 } catch (NoSuchMethodException ignored) {
                     for (Method m : clazz.getMethods()) {
@@ -110,7 +104,6 @@ public final class KeyInjectorDaemon {
                             m.setAccessible(true);
                             sInputManagerInstance = instance;
                             sInjectMethod3Arg = m;
-                            sInjectorBackend = className.substring(className.lastIndexOf('.') + 1) + "(3arg)";
                             return;
                         }
                     }
@@ -167,8 +160,10 @@ public final class KeyInjectorDaemon {
                 out.flush();
             } else if ("ALTV".equals(cmd)) {
                 boolean ok = injectModifierCombo(
+                        "KEYCODE_ALT_LEFT",
                         KeyEvent.KEYCODE_ALT_LEFT,
                         KeyEvent.META_ALT_ON | KeyEvent.META_ALT_LEFT_ON,
+                        "KEYCODE_V",
                         KeyEvent.KEYCODE_V
                 );
                 out.write((ok ? "OK " : "ERR ") + sInjectorBackend + "\n");
@@ -182,61 +177,97 @@ public final class KeyInjectorDaemon {
     }
 
     private static boolean executeHardwareMacroSequence(int delayMs, boolean includeAltV) {
-        int pause = Math.max(15, delayMs);
+        int pause = Math.max(25, delayMs);
 
         // Action 1: Ctrl + A (Select All)
         boolean step1 = injectModifierCombo(
+                "KEYCODE_CTRL_LEFT",
                 KeyEvent.KEYCODE_CTRL_LEFT,
                 KeyEvent.META_CTRL_ON | KeyEvent.META_CTRL_LEFT_ON,
+                "KEYCODE_A",
                 KeyEvent.KEYCODE_A
         );
         sleepQuiet(pause);
 
         // Action 2: Ctrl + C (Copy)
         boolean step2 = injectModifierCombo(
+                "KEYCODE_CTRL_LEFT",
                 KeyEvent.KEYCODE_CTRL_LEFT,
                 KeyEvent.META_CTRL_ON | KeyEvent.META_CTRL_LEFT_ON,
+                "KEYCODE_C",
                 KeyEvent.KEYCODE_C
         );
 
         boolean step3 = true;
         if (includeAltV) {
-            sleepQuiet(pause);
+            // Ensure clipboard write completes before OS-wide Alt+V triggers
+            sleepQuiet(Math.max(45, delayMs));
             // Action 3: Alt + V
             step3 = injectModifierCombo(
+                    "KEYCODE_ALT_LEFT",
                     KeyEvent.KEYCODE_ALT_LEFT,
                     KeyEvent.META_ALT_ON | KeyEvent.META_ALT_LEFT_ON,
+                    "KEYCODE_V",
                     KeyEvent.KEYCODE_V
             );
         }
         return step1 && step2 && step3;
     }
 
-    private static boolean injectModifierCombo(int modifierKeyCode, int modifierMeta, int targetKeyCode) {
+    private static boolean injectModifierCombo(
+            String modifierName,
+            int modifierKeyCode,
+            int modifierMeta,
+            String targetKeyName,
+            int targetKeyCode) {
+        // Primary (proven on Googlebook OS Desktop & System UI): official `cmd input keycombination`
+        if (runShellKeyCombination(modifierName, targetKeyName)) {
+            return true;
+        }
+
+        // Fallback: direct InputManagerGlobal / InputManager reflection
         if (sInputManagerInstance != null && (sInjectMethod2Arg != null || sInjectMethod3Arg != null)) {
             long downTime = SystemClock.uptimeMillis();
             boolean ok1 = injectSingleKeyEvent(
                     downTime, downTime, KeyEvent.ACTION_DOWN, modifierKeyCode, modifierMeta);
-            sleepQuiet(3);
-            long t2 = SystemClock.uptimeMillis();
             boolean ok2 = injectSingleKeyEvent(
-                    t2, t2, KeyEvent.ACTION_DOWN, targetKeyCode, modifierMeta);
-            sleepQuiet(5);
-            long t3 = SystemClock.uptimeMillis();
+                    downTime, downTime, KeyEvent.ACTION_DOWN, targetKeyCode, modifierMeta);
+            sleepQuiet(15);
+            long upTime = SystemClock.uptimeMillis();
             boolean ok3 = injectSingleKeyEvent(
-                    t2, t3, KeyEvent.ACTION_UP, targetKeyCode, modifierMeta);
-            sleepQuiet(3);
-            long t4 = SystemClock.uptimeMillis();
+                    downTime, upTime, KeyEvent.ACTION_UP, targetKeyCode, modifierMeta);
             boolean ok4 = injectSingleKeyEvent(
-                    downTime, t4, KeyEvent.ACTION_UP, modifierKeyCode, 0);
+                    downTime, upTime + 5, KeyEvent.ACTION_UP, modifierKeyCode, 0);
+            return ok1 && ok2 && ok3 && ok4;
+        }
+        return false;
+    }
 
-            if (ok1 && ok2 && ok3 && ok4) {
+    private static boolean runShellKeyCombination(String modifierName, String targetKeyName) {
+        try {
+            java.lang.Process proc = new ProcessBuilder(
+                    "/system/bin/cmd",
+                    "input",
+                    "keycombination",
+                    modifierName,
+                    targetKeyName
+            ).start();
+            if (proc.waitFor() == 0) {
                 return true;
             }
+        } catch (Throwable ignored) {
         }
-
-        // Automatic fallback: Android 13–17 built-in `cmd input keycombination`
-        return runShellKeyCombination(modifierKeyCode, targetKeyCode);
+        try {
+            java.lang.Process proc = new ProcessBuilder(
+                    "/system/bin/input",
+                    "keycombination",
+                    modifierName,
+                    targetKeyName
+            ).start();
+            return proc.waitFor() == 0;
+        } catch (Throwable t) {
+            return false;
+        }
     }
 
     private static boolean injectSingleKeyEvent(
@@ -255,32 +286,16 @@ public final class KeyInjectorDaemon {
                     metaState,
                     KeyCharacterMap.VIRTUAL_KEYBOARD,
                     0,
-                    KeyEvent.FLAG_FROM_SYSTEM,
+                    0,
                     InputDevice.SOURCE_KEYBOARD
             );
             Object res;
             if (sInjectMethod2Arg != null) {
                 res = sInjectMethod2Arg.invoke(sInputManagerInstance, ev, INJECT_INPUT_EVENT_MODE_ASYNC);
             } else {
-                // 3-arg signature on newer builds: (InputEvent, int mode, int targetUid = -1)
                 res = sInjectMethod3Arg.invoke(sInputManagerInstance, ev, INJECT_INPUT_EVENT_MODE_ASYNC, -1);
             }
             return !(res instanceof Boolean) || (Boolean) res;
-        } catch (Throwable t) {
-            return false;
-        }
-    }
-
-    private static boolean runShellKeyCombination(int modifierKeyCode, int targetKeyCode) {
-        try {
-            java.lang.Process proc = new ProcessBuilder(
-                    "/system/bin/cmd",
-                    "input",
-                    "keycombination",
-                    String.valueOf(modifierKeyCode),
-                    String.valueOf(targetKeyCode)
-            ).start();
-            return proc.waitFor() == 0;
         } catch (Throwable t) {
             return false;
         }

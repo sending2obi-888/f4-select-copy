@@ -32,7 +32,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 /**
- * Lenovo Googlebook (Googlebook OS / Android 17 Desktop) System-Wide Dashboard + Live F4 & F5 Test Window.
+ * Lenovo Googlebook (Googlebook OS / Android 17 Desktop) System-Wide Dashboard + Shizuku 1-Tap OS Alt+V Bridge (v2.2.0).
  */
 public class MainActivity extends Activity {
 
@@ -42,6 +42,7 @@ public class MainActivity extends Activity {
     private TextView serviceStatusDetail;
     private TextView hwInjectorBadge;
     private TextView hwInjectorDetail;
+    private Button shizukuActionBtn;
     private Switch masterSwitch;
     private Switch altVSwitch;
     private Switch f5AltVSwitch;
@@ -58,6 +59,7 @@ public class MainActivity extends Activity {
     private EditText sandboxEditText;
     private TextView keyInspectorView;
     private TextView clipboardResultView;
+    private boolean autoPromptedShizukuOnce = false;
 
     private final BroadcastReceiver stateReceiver = new BroadcastReceiver() {
         @Override
@@ -104,7 +106,7 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         setContentView(buildRootLayout());
         refreshUiState();
-        probeHardwareInjector();
+        probePrivilegedEngines();
     }
 
     @Override
@@ -119,7 +121,7 @@ public class MainActivity extends Activity {
             registerReceiver(stateReceiver, filter);
         }
         refreshUiState();
-        probeHardwareInjector();
+        probePrivilegedEngines();
     }
 
     @Override
@@ -132,7 +134,13 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void probeHardwareInjector() {
+    private void probePrivilegedEngines() {
+        if (ShizukuBridge.isReadyAndAuthorized()) {
+            ShizukuBridge.autoBootstrapSystemAccessAsync(this);
+        } else if (ShizukuBridge.isBinderAlive() && !autoPromptedShizukuOnce) {
+            autoPromptedShizukuOnce = true;
+            ShizukuBridge.requestPermission(1001);
+        }
         KeyInjectorClient.pingAsync((active, info) -> refreshUiState());
     }
 
@@ -197,7 +205,6 @@ public class MainActivity extends Activity {
                 );
             }
 
-            // Local sandbox fallback when testing inside MainActivity before AccessibilityService is toggled on
             if (!F4MacroAccessibilityService.isRunning() && event.getRepeatCount() == 0) {
                 if (MacroPrefs.matchesTriggerEvent(this, event)) {
                     runLocalSandboxMacro();
@@ -213,17 +220,48 @@ public class MainActivity extends Activity {
     }
 
     private void runLocalSandboxAltVOnly() {
+        final String f5Trig = MacroPrefs.formatAltVTriggerLabel(this);
+
+        // If Shizuku or Daemon is active, test REAL OS-wide `cmd input keycombination KEYCODE_ALT_LEFT KEYCODE_V`!
+        if (ShizukuBridge.isReadyAndAuthorized()) {
+            ShizukuBridge.tryRunAltVAsync(ok -> {
+                MacroPrefs.recordExecution(MainActivity.this, ok ? "shizuku-f5-altv" : "in-app-f5-altv");
+                clipboardResultView.setText(
+                        ok
+                                ? "Dispatched REAL Googlebook OS Alt+V via Shizuku (`cmd input keycombination KEYCODE_ALT_LEFT KEYCODE_V`)!"
+                                : "Executed " + f5Trig + " → Alt+V!"
+                );
+                clipboardResultView.setVisibility(View.VISIBLE);
+                refreshUiState();
+            });
+            return;
+        }
+        if (KeyInjectorClient.isLastKnownActive()) {
+            KeyInjectorClient.tryRunAltVOnlyAsync(ok -> {
+                MacroPrefs.recordExecution(MainActivity.this, ok ? "daemon-f5-altv" : "in-app-f5-altv");
+                clipboardResultView.setText(
+                        ok
+                                ? "Dispatched REAL Googlebook OS Alt+V via Hardware Daemon (`cmd input keycombination`)!"
+                                : "Executed " + f5Trig + " → Alt+V!"
+                );
+                clipboardResultView.setVisibility(View.VISIBLE);
+                refreshUiState();
+            });
+            return;
+        }
+
         long now = SystemClock.uptimeMillis();
         int meta = KeyEvent.META_ALT_ON | KeyEvent.META_ALT_LEFT_ON;
         dispatchKeyEvent(new KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_V, 0, meta));
         dispatchKeyEvent(new KeyEvent(now, now + 5, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_V, 0, meta));
 
         MacroPrefs.recordExecution(MainActivity.this, "in-app-f5-altv");
-        String f5Trig = MacroPrefs.formatAltVTriggerLabel(this);
         if (keyInspectorView != null) {
-            keyInspectorView.setText("Last key detected: " + f5Trig + " → Alt+V triggered!");
+            keyInspectorView.setText("Last key detected: " + f5Trig + " → Alt+V (sandbox)");
         }
-        clipboardResultView.setText("Executed " + f5Trig + " → Alt+V!");
+        clipboardResultView.setText(
+                "In-window Alt+V simulated! Note: For Googlebook OS System UI Alt+V shortcuts, connect Shizuku or Wireless Debugging above."
+        );
         clipboardResultView.setVisibility(View.VISIBLE);
         refreshUiState();
     }
@@ -234,11 +272,9 @@ public class MainActivity extends Activity {
         if (target == null) return;
 
         target.requestFocus();
-        // Action 1: Ctrl+A (Select All)
         target.selectAll();
 
         final int delay = MacroPrefs.getStepDelayMs(this);
-        // Action 2: Ctrl+C (Copy)
         mainHandler.postDelayed(() -> {
             int start = Math.max(0, Math.min(target.getSelectionStart(), target.getSelectionEnd()));
             int end = Math.max(0, Math.max(target.getSelectionStart(), target.getSelectionEnd()));
@@ -258,8 +294,18 @@ public class MainActivity extends Activity {
                 return;
             }
 
-            // Action 3: Alt+V
             mainHandler.postDelayed(() -> {
+                if (ShizukuBridge.isReadyAndAuthorized()) {
+                    ShizukuBridge.tryRunAltVAsync(ok -> {
+                        MacroPrefs.recordExecution(MainActivity.this, "shizuku-3step");
+                        clipboardResultView.setText(
+                                "Executed all 3 steps: 1) Ctrl+A → 2) Ctrl+C (" + selected.length() + " chars) → 3) OS Alt+V (Shizuku)!"
+                        );
+                        clipboardResultView.setVisibility(View.VISIBLE);
+                        refreshUiState();
+                    });
+                    return;
+                }
                 long now = SystemClock.uptimeMillis();
                 int meta = KeyEvent.META_ALT_ON | KeyEvent.META_ALT_LEFT_ON;
                 dispatchKeyEvent(new KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_V, 0, meta));
@@ -278,7 +324,11 @@ public class MainActivity extends Activity {
     private void refreshUiState() {
         boolean accEnabled = F4MacroAccessibilityService.isRunning()
                 || MacroPrefs.isAccessibilityServiceEnabled(this);
+        boolean shizukuReady = ShizukuBridge.isReadyAndAuthorized();
+        boolean shizukuBinderAlive = ShizukuBridge.isBinderAlive();
+        boolean shizukuInstalled = ShizukuBridge.isShizukuInstalled(this);
         boolean hwDaemonActive = KeyInjectorClient.isLastKnownActive();
+
         boolean masterOn = MacroPrefs.isEnabled(this);
         boolean altVOn = MacroPrefs.isEnableAltV(this);
         boolean f5On = MacroPrefs.isF5AltVEnabled(this);
@@ -318,46 +368,68 @@ public class MainActivity extends Activity {
                 "Runs: " + runs + (lastEngine.isEmpty() ? "" : " · " + lastEngine)
         );
 
+        // OS-Wide Alt+V Bridge Card (Shizuku / Wireless Debugging)
+        if (hwInjectorBadge != null && hwInjectorDetail != null && shizukuActionBtn != null) {
+            if (shizukuReady) {
+                hwInjectorBadge.setText("SHIZUKU ACTIVE (OS ALT+V ON)");
+                hwInjectorBadge.setTextColor(Color.parseColor("#15803D"));
+                hwInjectorBadge.setBackground(roundedRect("#DCFCE7", "#86EFAC", 999));
+                hwInjectorDetail.setText(
+                        "Connected to Shizuku (uid=" + ShizukuBridge.getServerUid() + ")! "
+                                + "Both F4 and F5 now dispatch genuine Googlebook OS `cmd input keycombination KEYCODE_ALT_LEFT KEYCODE_V` across ALL apps, unfocused windows, and System UI."
+                );
+                shizukuActionBtn.setText("Shizuku Connected ✓ (Tap to Re-Sync)");
+            } else if (hwDaemonActive) {
+                hwInjectorBadge.setText("DAEMON ACTIVE (OS ALT+V ON)");
+                hwInjectorBadge.setTextColor(Color.parseColor("#15803D"));
+                hwInjectorBadge.setBackground(roundedRect("#DCFCE7", "#86EFAC", 999));
+                hwInjectorDetail.setText(
+                        "Wireless Debugging Hardware Key Injector is active (" + KeyInjectorClient.getLastBackendInfo() + ")! "
+                                + "Dispatching genuine Googlebook OS `cmd input keycombination KEYCODE_ALT_LEFT KEYCODE_V` across ALL apps and System UI."
+                );
+                shizukuActionBtn.setText(shizukuInstalled ? "Switch to Shizuku (Optional)" : "Hardware Daemon Active ✓");
+            } else if (shizukuBinderAlive) {
+                hwInjectorBadge.setText("TAP TO ALLOW SHIZUKU");
+                hwInjectorBadge.setTextColor(Color.parseColor("#B45309"));
+                hwInjectorBadge.setBackground(roundedRect("#FEF3C7", "#FCD34D", 999));
+                hwInjectorDetail.setText(
+                        "Shizuku is running on your Lenovo Googlebook! Tap \"1-Tap Authorize Shizuku\" below and click Allow so F4 & F5 can fire real OS-level Alt+V across Googlebook System UI and all apps."
+                );
+                shizukuActionBtn.setText("1-Tap Authorize Shizuku (Enable OS Alt+V)");
+            } else if (shizukuInstalled) {
+                hwInjectorBadge.setText("START SHIZUKU FOR ALT+V");
+                hwInjectorBadge.setTextColor(Color.parseColor("#B45309"));
+                hwInjectorBadge.setBackground(roundedRect("#FEF3C7", "#FCD34D", 999));
+                hwInjectorDetail.setText(
+                        "Why Alt+V needs Shizuku or Wireless Debugging: Googlebook OS handles Alt+V at the System UI / InputManager level. Tap below to open Shizuku (start Wireless Debugging inside Shizuku), then return here!"
+                );
+                shizukuActionBtn.setText("Open Shizuku App on Googlebook");
+            } else {
+                hwInjectorBadge.setText("REQUIRED FOR GLOBAL ALT+V");
+                hwInjectorBadge.setTextColor(Color.parseColor("#B45309"));
+                hwInjectorBadge.setBackground(roundedRect("#FEF3C7", "#FCD34D", 999));
+                hwInjectorDetail.setText(
+                        "Why Alt+V needs Shizuku or Wireless Debugging: Googlebook OS intercepts Alt+V at the OS InputManager / System UI level (outside normal app permissions). "
+                                + "Either use Shizuku (1 tap, zero Terminal) OR paste the fixed Googlebook User-" + ShizukuBridge.resolveCurrentAndroidUserId() + " Terminal command below!"
+                );
+                shizukuActionBtn.setText("Check Shizuku Connection");
+            }
+        }
+
         if (accEnabled) {
-            serviceStatusBadge.setText("ACTIVE SYSTEM-WIDE");
+            serviceStatusBadge.setText("INTERCEPTING F4 & F5");
             serviceStatusBadge.setTextColor(Color.parseColor("#15803D"));
             serviceStatusBadge.setBackground(roundedRect("#DCFCE7", "#86EFAC", 999));
             serviceStatusDetail.setText(
-                    "Googlebook OS System-Wide Accessibility + Input Bridge is ON! Pressing " + trigger
-                            + " runs " + (altVOn ? "Ctrl+A → Ctrl+C → Alt+V" : "Ctrl+A → Ctrl+C")
-                            + (f5On ? " and pressing " + f5Trigger + " runs Alt+V" : "")
-                            + " across ANY Googlebook app (CDK CRM, Chrome, Notes, Docs, desktop apps) without changing your active keyboard."
+                    "F4 & F5 physical key listener is ON (your normal keyboard stays active)!"
             );
         } else {
-            serviceStatusBadge.setText("SETUP REQUIRED (2 TAPS)");
+            serviceStatusBadge.setText("TURN ON ACCESSIBILITY");
             serviceStatusBadge.setTextColor(Color.parseColor("#B45309"));
             serviceStatusBadge.setBackground(roundedRect("#FEF3C7", "#FCD34D", 999));
             serviceStatusDetail.setText(
-                    "To make " + trigger + " and " + f5Trigger + " work outside Chrome across ALL Googlebook OS apps:\n"
-                            + "1. If Googlebook OS grays out the Accessibility toggle (\"Restricted setting\"), tap Step 1 below → ⋮ (top right) → Allow restricted settings.\n"
-                            + "2. Tap Step 2 below and turn ON \"F4 (Select/Copy/Alt+V) & F5 (Alt+V) — Googlebook OS\"."
+                    "Note: Authorizing Shizuku above automatically turns this ON for you! Or enable manually in 2 taps below:"
             );
-        }
-
-        if (hwInjectorBadge != null && hwInjectorDetail != null) {
-            if (hwDaemonActive) {
-                hwInjectorBadge.setText("CONNECTED (KERNEL KEYS)");
-                hwInjectorBadge.setTextColor(Color.parseColor("#15803D"));
-                hwInjectorBadge.setBackground(roundedRect("#DCFCE7", "#86EFAC", 999));
-                String backend = KeyInjectorClient.getLastBackendInfo();
-                hwInjectorDetail.setText(
-                        "Full OS Hardware Keystroke Injector is running (" + backend + ")! "
-                                + "Injecting genuine OS-level Ctrl+A, Ctrl+C, and Alt+V hardware keys for both F4 and F5 across 100% of Googlebook windows, Linux Apps Lab, and global shortcuts."
-                );
-            } else {
-                hwInjectorBadge.setText("OPTIONAL POWER MODE");
-                hwInjectorBadge.setTextColor(Color.parseColor("#1D4ED8"));
-                hwInjectorBadge.setBackground(roundedRect("#DBEAFE", "#93C5FD", 999));
-                hwInjectorDetail.setText(
-                        "Standard Googlebook OS apps (including CDK CRM, WebViews, Compose & native apps) already work via Step 2 above with ZERO Terminal setup! "
-                                + "If you also use Linux Apps Lab windows, Citrix/RDP remote desktops, or global OS hotkeys outside text fields, copy the 1-line Googlebook Terminal command below."
-                );
-            }
         }
     }
 
@@ -402,7 +474,7 @@ public class MainActivity extends Activity {
         titleCol.addView(appTitle);
 
         TextView appSubtitle = new TextView(this);
-        appSubtitle.setText("Lenovo Googlebook OS (v2.1.0) · System-Wide Across All Apps");
+        appSubtitle.setText("Lenovo Googlebook OS (v2.2.0) · Shizuku + InputManager Alt+V");
         appSubtitle.setTextColor(Color.parseColor("#475569"));
         appSubtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         titleCol.addView(appSubtitle);
@@ -432,109 +504,13 @@ public class MainActivity extends Activity {
 
         container.addView(headerCard);
 
-        // 2. Googlebook OS System-Wide Activation Card
-        LinearLayout statusCard = createCard();
-
-        LinearLayout statusHeader = new LinearLayout(this);
-        statusHeader.setOrientation(LinearLayout.HORIZONTAL);
-        statusHeader.setGravity(Gravity.CENTER_VERTICAL);
-
-        TextView statusTitle = createSectionTitle("Googlebook OS System-Wide Activation");
-        statusTitle.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        statusHeader.addView(statusTitle);
-
-        serviceStatusBadge = new TextView(this);
-        serviceStatusBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        serviceStatusBadge.setTypeface(Typeface.DEFAULT_BOLD);
-        serviceStatusBadge.setPadding(dp(10), dp(4), dp(10), dp(4));
-        statusHeader.addView(serviceStatusBadge);
-        statusCard.addView(statusHeader);
-
-        serviceStatusDetail = new TextView(this);
-        serviceStatusDetail.setTextColor(Color.parseColor("#334155"));
-        serviceStatusDetail.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
-        LinearLayout.LayoutParams sdLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        );
-        sdLp.topMargin = dp(8);
-        sdLp.bottomMargin = dp(12);
-        serviceStatusDetail.setLayoutParams(sdLp);
-        statusCard.addView(serviceStatusDetail);
-
-        Button allowRestrictedBtn = createStyledButton(
-                "Step 1 (If Toggle Grayed Out): Open App Info → ⋮ → Allow Restricted Settings",
-                false
-        );
-        LinearLayout.LayoutParams arLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        );
-        arLp.bottomMargin = dp(8);
-        allowRestrictedBtn.setLayoutParams(arLp);
-        allowRestrictedBtn.setOnClickListener(v -> {
-            try {
-                Intent intent = new Intent(
-                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                        Uri.fromParts("package", getPackageName(), null)
-                );
-                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                startActivity(intent);
-                Toast.makeText(
-                        this,
-                        "In App Info: click ⋮ (top-right corner) → Allow restricted settings",
-                        Toast.LENGTH_LONG
-                ).show();
-            } catch (Exception e) {
-                Toast.makeText(
-                        this,
-                        "Open Googlebook Settings → Apps → F4 & F5 Macro → ⋮ → Allow restricted settings",
-                        Toast.LENGTH_LONG
-                ).show();
-            }
-        });
-        statusCard.addView(allowRestrictedBtn);
-
-        Button openAccBtn = createStyledButton(
-                "Step 2: Turn ON in Googlebook Accessibility Settings",
-                true
-        );
-        openAccBtn.setOnClickListener(v -> {
-            try {
-                Intent intent = new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS);
-                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                startActivity(intent);
-            } catch (Exception e) {
-                Toast.makeText(
-                        this,
-                        "Open Googlebook Settings → Accessibility → F4 (Select/Copy/Alt+V) & F5 (Alt+V)",
-                        Toast.LENGTH_LONG
-                ).show();
-            }
-        });
-        statusCard.addView(openAccBtn);
-
-        TextView googlebookNote = new TextView(this);
-        googlebookNote.setText(
-                "• Works With Any Active Keyboard: Uses Android 17's parallel AccessibilityInputConnection bridge (FLAG_INPUT_METHOD_EDITOR) — keep your normal physical keyboard & Gboard active!\n"
-                        + "• Lenovo Googlebook Top-Row F4 & F5 Tip: Press Fn + Esc once to lock top-row function keys (F1–F12) so tapping F4 or F5 fires in a single press."
-        );
-        googlebookNote.setTextColor(Color.parseColor("#475569"));
-        googlebookNote.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        LinearLayout.LayoutParams noteLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        );
-        noteLp.topMargin = dp(10);
-        googlebookNote.setLayoutParams(noteLp);
-        statusCard.addView(googlebookNote);
-
-        container.addView(statusCard);
-
-        // 3. Optional Full OS Hardware Keystroke Injector Card
+        // 2. OS-Wide Alt+V Bridge Card (Shizuku 1-Tap + Fixed Googlebook User-10 Wireless Debugging)
         LinearLayout hwCard = createCard();
         LinearLayout hwHeader = new LinearLayout(this);
         hwHeader.setOrientation(LinearLayout.HORIZONTAL);
         hwHeader.setGravity(Gravity.CENTER_VERTICAL);
 
-        TextView hwTitle = createSectionTitle("Full OS Hardware Key Injector (Linux / Global)");
+        TextView hwTitle = createSectionTitle("1. OS-Wide Alt+V Engine (Shizuku / ADB)");
         hwTitle.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         hwHeader.addView(hwTitle);
 
@@ -547,7 +523,7 @@ public class MainActivity extends Activity {
 
         hwInjectorDetail = new TextView(this);
         hwInjectorDetail.setTextColor(Color.parseColor("#334155"));
-        hwInjectorDetail.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        hwInjectorDetail.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
         LinearLayout.LayoutParams hwdLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         );
@@ -556,10 +532,35 @@ public class MainActivity extends Activity {
         hwInjectorDetail.setLayoutParams(hwdLp);
         hwCard.addView(hwInjectorDetail);
 
+        shizukuActionBtn = createStyledButton("1-Tap Authorize Shizuku (Enable OS Alt+V)", true);
+        LinearLayout.LayoutParams shzLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        shzLp.bottomMargin = dp(8);
+        shizukuActionBtn.setLayoutParams(shzLp);
+        shizukuActionBtn.setOnClickListener(v -> {
+            if (ShizukuBridge.isReadyAndAuthorized()) {
+                ShizukuBridge.autoBootstrapSystemAccessAsync(this);
+                refreshUiState();
+                Toast.makeText(this, "Shizuku OS Alt+V engine is active!", Toast.LENGTH_SHORT).show();
+            } else if (ShizukuBridge.isBinderAlive()) {
+                ShizukuBridge.requestPermission(1001);
+            } else if (ShizukuBridge.isShizukuInstalled(this)) {
+                ShizukuBridge.openShizukuManagerApp(this);
+            } else {
+                Toast.makeText(
+                        this,
+                        "Shizuku not running — install/start Shizuku or use Copy Terminal Command below.",
+                        Toast.LENGTH_LONG
+                ).show();
+            }
+        });
+        hwCard.addView(shizukuActionBtn);
+
         LinearLayout hwBtns = new LinearLayout(this);
         hwBtns.setOrientation(LinearLayout.HORIZONTAL);
 
-        Button copyCmdBtn = createStyledButton("Copy 1-Line Terminal Activator", false);
+        Button copyCmdBtn = createStyledButton("Copy Terminal Command (No Shizuku)", false);
         LinearLayout.LayoutParams ccLp = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
         );
@@ -573,7 +574,7 @@ public class MainActivity extends Activity {
             }
             Toast.makeText(
                     this,
-                    "Copied! After pairing Wireless Debugging (`adb connect <IP:PORT>`) in Googlebook Terminal, paste & press Enter.",
+                    "Copied fixed Googlebook User-" + ShizukuBridge.resolveCurrentAndroidUserId() + " command! Paste into Googlebook Linux Terminal after `adb connect`.",
                     Toast.LENGTH_LONG
             ).show();
         });
@@ -583,19 +584,106 @@ public class MainActivity extends Activity {
         checkHwBtn.setOnClickListener(v -> {
             KeyInjectorClient.pingAsync((active, info) -> {
                 refreshUiState();
-                Toast.makeText(
-                        MainActivity.this,
-                        active
-                                ? "Hardware Key Injector CONNECTED (" + info + ")"
-                                : "Using Built-in AccessibilityInputConnection Engine (Hardware daemon not started)",
-                        Toast.LENGTH_SHORT
-                ).show();
+                String statusMsg;
+                if (ShizukuBridge.isReadyAndAuthorized()) {
+                    statusMsg = "Shizuku OS Alt+V CONNECTED (uid=" + ShizukuBridge.getServerUid() + ")";
+                } else if (active) {
+                    statusMsg = "Hardware Daemon OS Alt+V CONNECTED (" + info + ")";
+                } else {
+                    statusMsg = "Not connected yet — authorize Shizuku or run Terminal command for OS-wide Alt+V";
+                }
+                Toast.makeText(MainActivity.this, statusMsg, Toast.LENGTH_LONG).show();
             });
         });
         hwBtns.addView(checkHwBtn);
         hwCard.addView(hwBtns);
 
         container.addView(hwCard);
+
+        // 3. Googlebook OS F4 & F5 Key Listener Card
+        LinearLayout statusCard = createCard();
+
+        LinearLayout statusHeader = new LinearLayout(this);
+        statusHeader.setOrientation(LinearLayout.HORIZONTAL);
+        statusHeader.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView statusTitle = createSectionTitle("2. Physical F4 & F5 Key Listener");
+        statusTitle.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        statusHeader.addView(statusTitle);
+
+        serviceStatusBadge = new TextView(this);
+        serviceStatusBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        serviceStatusBadge.setTypeface(Typeface.DEFAULT_BOLD);
+        serviceStatusBadge.setPadding(dp(10), dp(4), dp(10), dp(4));
+        statusHeader.addView(serviceStatusBadge);
+        statusCard.addView(statusHeader);
+
+        serviceStatusDetail = new TextView(this);
+        serviceStatusDetail.setTextColor(Color.parseColor("#334155"));
+        serviceStatusDetail.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        LinearLayout.LayoutParams sdLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        sdLp.topMargin = dp(6);
+        sdLp.bottomMargin = dp(10);
+        serviceStatusDetail.setLayoutParams(sdLp);
+        statusCard.addView(serviceStatusDetail);
+
+        LinearLayout accBtnsRow = new LinearLayout(this);
+        accBtnsRow.setOrientation(LinearLayout.HORIZONTAL);
+
+        Button allowRestrictedBtn = createStyledButton("App Info (Allow Restricted)", false);
+        LinearLayout.LayoutParams arLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+        );
+        arLp.setMarginEnd(dp(6));
+        allowRestrictedBtn.setLayoutParams(arLp);
+        allowRestrictedBtn.setOnClickListener(v -> {
+            try {
+                Intent intent = new Intent(
+                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.fromParts("package", getPackageName(), null)
+                );
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(intent);
+                Toast.makeText(
+                        this,
+                        "In App Info: click ⋮ (top-right) → Allow restricted settings",
+                        Toast.LENGTH_LONG
+                ).show();
+            } catch (Exception e) {
+                Toast.makeText(
+                        this,
+                        "Open Googlebook Settings → Apps → F4 & F5 Macro → ⋮ → Allow restricted settings",
+                        Toast.LENGTH_LONG
+                ).show();
+            }
+        });
+        accBtnsRow.addView(allowRestrictedBtn);
+
+        Button openAccBtn = createStyledButton("Open Accessibility", false);
+        LinearLayout.LayoutParams oaLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+        );
+        oaLp.setMarginStart(dp(6));
+        openAccBtn.setLayoutParams(oaLp);
+        openAccBtn.setOnClickListener(v -> {
+            try {
+                Intent intent = new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS);
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(intent);
+            } catch (Exception e) {
+                Toast.makeText(
+                        this,
+                        "Open Googlebook Settings → Accessibility → F4 (Select/Copy/Alt+V) & F5 (Alt+V)",
+                        Toast.LENGTH_LONG
+                ).show();
+            }
+        });
+        accBtnsRow.addView(openAccBtn);
+        statusCard.addView(accBtnsRow);
+
+        container.addView(statusCard);
 
         // 4. Live Test Text Window Card
         LinearLayout sandboxCard = createCard();
@@ -629,7 +717,7 @@ public class MainActivity extends Activity {
         sandboxEditText.setText(
                 "Click inside this active text window on your Lenovo Googlebook!\n"
                         + "• Press F4 → 1) Ctrl+A → 2) Ctrl+C → 3) Alt+V\n"
-                        + "• Press F5 → Alt+V directly across ANY Googlebook OS app!"
+                        + "• Press F5 → Alt+V directly across ANY Googlebook OS app & System UI!"
         );
         sandboxEditText.setTextColor(Color.parseColor("#0F172A"));
         sandboxEditText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
@@ -659,7 +747,7 @@ public class MainActivity extends Activity {
         sbBtnsLp.topMargin = dp(10);
         sbButtons.setLayoutParams(sbBtnsLp);
 
-        Button simBtn = createStyledButton("Simulate F4", true);
+        Button simBtn = createStyledButton("Test F4", true);
         LinearLayout.LayoutParams simLp = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
         );
@@ -668,7 +756,7 @@ public class MainActivity extends Activity {
         simBtn.setOnClickListener(v -> runLocalSandboxMacro());
         sbButtons.addView(simBtn);
 
-        Button simF5Btn = createStyledButton("Simulate F5 (Alt+V)", false);
+        Button simF5Btn = createStyledButton("Test F5 (Alt+V)", false);
         LinearLayout.LayoutParams simF5Lp = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
         );
@@ -945,7 +1033,7 @@ public class MainActivity extends Activity {
         chromeRow.setLayoutParams(chrLp);
 
         TextView chromeLabel = new TextView(this);
-        chromeLabel.setText("Let Chrome Extension handle F4/F5 when Chrome is focused (optional)");
+        chromeLabel.setText("Bypass OS engine in Chrome (keep OFF for OS-level Alt+V)");
         chromeLabel.setTextColor(Color.parseColor("#0F172A"));
         chromeLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         chromeLabel.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));

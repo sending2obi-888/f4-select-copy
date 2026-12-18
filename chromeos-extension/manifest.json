@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "F4 (Select/Copy/Alt+V) & F5 (Alt+V) — Googlebook & Chrome Macro",
   "short_name": "F4/F5 Macro",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "Press F4 to run 1) Ctrl+A, 2) Ctrl+C, 3) Alt+V, and press F5 to run Alt+V directly across all apps (including CDK CRM) with any active keyboard.",
   "icons": {
     "16": "icons/icon16.png",

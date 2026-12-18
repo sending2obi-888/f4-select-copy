@@ -4,6 +4,14 @@
     <!-- Localhost loopback socket (127.0.0.1:45454) for optional Googlebook OS Hardware KeyInjectorDaemon -->
     <uses-permission android:name="android.permission.INTERNET" />
 
+    <!-- Optional Shizuku 1-tap privileged input bridge permission -->
+    <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
+
+    <!-- Package visibility so Android 11–17 / Googlebook OS can detect and launch Shizuku -->
+    <queries>
+        <package android:name="moe.shizuku.privileged.api" />
+    </queries>
+
     <!-- Lenovo Googlebook OS (Android 17 Desktop) & Keyboard-First Compatibility -->
     <uses-feature
         android:name="android.hardware.touchscreen"
@@ -20,6 +28,10 @@
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
 
+        <meta-data
+            android:name="moe.shizuku.client.V3_SUPPORT"
+            android:value="true" />
+
         <activity
             android:name=".MainActivity"
             android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|smallestScreenSize"
@@ -32,6 +44,15 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- Shizuku Binder Endpoint (receives Shizuku shell IBinder automatically on Googlebook OS) -->
+        <provider
+            android:name="rikka.shizuku.ShizukuProvider"
+            android:authorities="com.lenovobook.f4selectcopy.shizuku"
+            android:enabled="true"
+            android:exported="true"
+            android:multiprocess="false"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
 
         <!-- Background Hardware Key Macro Service (Works Regardless of Which Keyboard Is Active) -->
         <service

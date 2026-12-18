@@ -295,13 +295,15 @@ async function dispatchNativeAltV(target) {
     nativeVirtualKeyCode: 18
   });
   await sendCdpCommand(target, 'Input.dispatchKeyEvent', {
-    type: 'rawKeyDown',
+    type: 'keyDown',
     modifiers: 1,
     key: 'v',
     code: 'KeyV',
+    unmodifiedText: 'v',
     windowsVirtualKeyCode: 86,
     nativeVirtualKeyCode: 86
   });
+  await sleep(12);
   await sendCdpCommand(target, 'Input.dispatchKeyEvent', {
     type: 'keyUp',
     modifiers: 1,
@@ -318,6 +320,7 @@ async function dispatchNativeAltV(target) {
     windowsVirtualKeyCode: 18,
     nativeVirtualKeyCode: 18
   });
+  await sleep(25);
 }
 
 /**

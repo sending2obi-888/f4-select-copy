@@ -12,8 +12,8 @@
  * regardless of which keyboard layout is active.
  */
 (() => {
-  if (window.__f4SelectCopyV21Installed) return;
-  window.__f4SelectCopyV21Installed = true;
+  if (window.__f4SelectCopyV22Installed) return;
+  window.__f4SelectCopyV22Installed = true;
 
   const DEFAULT_CACHE = {
     enabled: true,
@@ -318,6 +318,14 @@
     }
   }
 
+  function refocusTargetQuietly(targetEl) {
+    try {
+      if (targetEl && typeof targetEl.focus === 'function') {
+        targetEl.focus({ preventScroll: true });
+      }
+    } catch (_) {}
+  }
+
   function executeStep3AltV(doc, targetEl) {
     if (!cachedSettings.enableAltV) {
       try {
@@ -326,6 +334,7 @@
       return;
     }
 
+    refocusTargetQuietly(targetEl);
     try {
       chrome.runtime.sendMessage({ type: 'EXECUTE_NATIVE_ALT_V' }, (resp) => {
         if (chrome.runtime?.lastError || !resp?.ok) {
@@ -338,6 +347,7 @@
   }
 
   function triggerNativeFullSequence(delayMs, doc, targetEl) {
+    refocusTargetQuietly(targetEl);
     try {
       chrome.runtime.sendMessage(
         {
@@ -354,6 +364,7 @@
   }
 
   function executeStandaloneAltV(doc, targetEl) {
+    refocusTargetQuietly(targetEl);
     try {
       chrome.runtime.sendMessage({ type: 'EXECUTE_STANDALONE_ALT_V', force: true }, (resp) => {
         if (chrome.runtime?.lastError || !resp?.ok) {

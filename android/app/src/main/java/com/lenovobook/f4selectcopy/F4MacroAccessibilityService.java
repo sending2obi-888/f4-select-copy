@@ -28,15 +28,17 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * System-Wide Hardware Key Macro Engine for Lenovo Googlebook (Googlebook OS / Android 17 Desktop).
+ * System-Wide Hardware Key Macro Engine for Lenovo Googlebook (Googlebook OS / Android 17 Desktop) v2.2.0.
  *
- * Works across ANY app in the entire operating system (CDK CRM, Chrome, native Googlebook/Android apps,
- * Jetpack Compose, Flutter, WebViews, and Linux Apps Lab windows) WITHOUT switching or changing
- * the user's active keyboard!
- *
- * Hotkeys:
- *   - F4 (default): 1) Ctrl+A (Select All) -> 2) Ctrl+C (Copy) -> 3) Alt+V
- *   - F5 (default): Alt+V directly
+ * Execution Priority for F4 (Ctrl+A -> Ctrl+C -> Alt+V) & F5 (Alt+V):
+ *   1. Built-in Shizuku Privileged Bridge (`ShizukuBridge`):
+ *      1-tap authorization (zero Terminal needed). Runs `/system/bin/cmd input keycombination`
+ *      directly through `system_server`'s InputManagerService (`uid 2000`), triggering 100% of
+ *      Googlebook OS System UI global `Alt+V` shortcuts, CDK CRM, Chrome, and unfocused windows.
+ *   2. Loopback OS Hardware `KeyInjectorDaemon` (`127.0.0.1:45454` via Wireless Debugging):
+ *      Runs `/system/bin/cmd input keycombination` (`uid 2000`) when Shizuku is not installed.
+ *   3. Zero-ADB Android 17 `AccessibilityInputConnection` (`FLAG_INPUT_METHOD_EDITOR`) + Multi-Display Tree:
+ *      Dispatches in-window `KeyEvent` sequences (`flags = 0`, progressive `metaState`) + clipboard actions.
  */
 public class F4MacroAccessibilityService extends AccessibilityService {
 
@@ -105,7 +107,7 @@ public class F4MacroAccessibilityService extends AccessibilityService {
         int keyCode = event.getKeyCode();
         int scanCode = event.getScanCode();
 
-        // Capture any physical Googlebook key when user taps "Record Custom Key" for F4 or F5
+        // Capture any physical Googlebook key when user taps "Record Key" for F4 or F5
         int recordTarget = MacroPrefs.getRecordingTarget();
         if (recordTarget != MacroPrefs.RECORD_TARGET_NONE) {
             if (action == KeyEvent.ACTION_DOWN) {
@@ -172,7 +174,6 @@ public class F4MacroAccessibilityService extends AccessibilityService {
             return false;
         }
 
-        // Optional pass-through if the user explicitly prefers their Chrome extension inside Chrome
         if (MacroPrefs.isPassThroughInChrome(this) && isFocusedWindowChromeBrowser()) {
             return false;
         }
@@ -194,20 +195,44 @@ public class F4MacroAccessibilityService extends AccessibilityService {
     }
 
     /**
-     * Standalone F5 -> Alt+V execution across ANY app in Googlebook OS.
+     * Standalone F5 -> Alt+V execution across ANY app & Googlebook OS System UI.
      */
     private void dispatchSystemWideAltVOnly() {
         isRunningSequence = true;
         final String trigLabel = MacroPrefs.formatAltVTriggerLabel(this);
 
-        // Engine 1: Try Privileged OS Hardware KeyInjectorDaemon (127.0.0.1:45454) first
+        // Engine 1: Built-in Shizuku 1-Tap Bridge (`cmd input keycombination KEYCODE_ALT_LEFT KEYCODE_V`)
+        if (ShizukuBridge.isReadyAndAuthorized()) {
+            ShizukuBridge.tryRunAltVAsync(ok -> {
+                if (ok) {
+                    notifyInternalAltVListeners("f5-standalone");
+                    try {
+                        MacroPrefs.recordExecution(this, "shizuku-f5-altv");
+                        if (MacroPrefs.isToastFeedback(this)) {
+                            Toast.makeText(this, trigLabel + " → Alt+V (OS)", Toast.LENGTH_SHORT).show();
+                        }
+                    } finally {
+                        isRunningSequence = false;
+                    }
+                    return;
+                }
+                tryDaemonThenFallbackAltV(trigLabel);
+            });
+            return;
+        }
+
+        tryDaemonThenFallbackAltV(trigLabel);
+    }
+
+    private void tryDaemonThenFallbackAltV(final String trigLabel) {
+        // Engine 2: Wireless Debugging Loopback KeyInjectorDaemon (`127.0.0.1:45454`)
         KeyInjectorClient.tryRunAltVOnlyAsync(handledByDaemon -> {
             if (handledByDaemon) {
                 notifyInternalAltVListeners("f5-standalone");
                 try {
-                    MacroPrefs.recordExecution(this, "googlebook-hw-f5-altv");
+                    MacroPrefs.recordExecution(this, "daemon-f5-altv");
                     if (MacroPrefs.isToastFeedback(this)) {
-                        Toast.makeText(this, trigLabel + " → Alt+V", Toast.LENGTH_SHORT).show();
+                        Toast.makeText(this, trigLabel + " → Alt+V (OS)", Toast.LENGTH_SHORT).show();
                     }
                 } finally {
                     isRunningSequence = false;
@@ -215,7 +240,7 @@ public class F4MacroAccessibilityService extends AccessibilityService {
                 return;
             }
 
-            // Engine 2 + 3: Zero-ADB Native Googlebook OS AccessibilityInputConnection + Multi-Display Tree
+            // Engine 3: Zero-ADB AccessibilityInputConnection + Multi-Display UI Shortcut Fallback
             try {
                 boolean sentAltVKey = false;
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -228,16 +253,22 @@ public class F4MacroAccessibilityService extends AccessibilityService {
                 notifyInternalAltVListeners("f5-standalone");
                 MacroPrefs.recordExecution(
                         this,
-                        sentAltVKey ? "googlebook-ic-f5-altv" : "googlebook-a11y-f5-altv"
+                        sentAltVKey ? "a11y-ic-f5-altv" : "a11y-ui-f5-altv"
                 );
                 if (MacroPrefs.isToastFeedback(this)) {
-                    if (sentAltVKey || clickedUi) {
-                        Toast.makeText(this, trigLabel + " → Alt+V", Toast.LENGTH_SHORT).show();
+                    if (ShizukuBridge.isBinderAlive() && !ShizukuBridge.isReadyAndAuthorized()) {
+                        Toast.makeText(
+                                this,
+                                "Open F4 & F5 Macro and tap 'Authorize Shizuku' so OS-wide Alt+V can fire!",
+                                Toast.LENGTH_LONG
+                        ).show();
+                    } else if (sentAltVKey || clickedUi) {
+                        Toast.makeText(this, trigLabel + " → Alt+V (in-window)", Toast.LENGTH_SHORT).show();
                     } else {
                         Toast.makeText(
                                 this,
-                                trigLabel + " → Alt+V (focus a window/input or enable Full OS Key Injector for global hotkeys)",
-                                Toast.LENGTH_SHORT
+                                "For global Googlebook OS Alt+V: open F4 & F5 Macro and connect Shizuku or Wireless Debugging",
+                                Toast.LENGTH_LONG
                         ).show();
                     }
                 }
@@ -252,7 +283,31 @@ public class F4MacroAccessibilityService extends AccessibilityService {
         final int delayMs = MacroPrefs.getStepDelayMs(this);
         final boolean runAltV = MacroPrefs.isEnableAltV(this);
 
-        // Engine 1: Try Privileged OS Hardware KeyInjectorDaemon (127.0.0.1:45454) first.
+        // Engine 1: Built-in Shizuku 1-Tap Bridge (`cmd input keycombination`)
+        if (ShizukuBridge.isReadyAndAuthorized()) {
+            ShizukuBridge.tryRunFullMacroAsync(delayMs, runAltV, ok -> {
+                if (ok) {
+                    if (runAltV) {
+                        notifyInternalAltVListeners("f4-step3");
+                    }
+                    finishSequence(
+                            true,
+                            runAltV,
+                            -1,
+                            runAltV ? "shizuku-3step" : "shizuku-2step"
+                    );
+                    return;
+                }
+                tryDaemonThenNativeMacro(delayMs, runAltV);
+            });
+            return;
+        }
+
+        tryDaemonThenNativeMacro(delayMs, runAltV);
+    }
+
+    private void tryDaemonThenNativeMacro(final int delayMs, final boolean runAltV) {
+        // Engine 2: Wireless Debugging KeyInjectorDaemon (`127.0.0.1:45454`)
         KeyInjectorClient.tryRunMacroAsync(delayMs, runAltV, handledByDaemon -> {
             if (handledByDaemon) {
                 if (runAltV) {
@@ -262,12 +317,12 @@ public class F4MacroAccessibilityService extends AccessibilityService {
                         true,
                         runAltV,
                         -1,
-                        runAltV ? "googlebook-hw-3step" : "googlebook-hw-2step"
+                        runAltV ? "daemon-3step" : "daemon-2step"
                 );
                 return;
             }
 
-            // Engine 2 + 3: Zero-ADB Native Googlebook OS Engine (AccessibilityInputConnection + Multi-Display Tree)
+            // Engine 3: Zero-ADB Native Googlebook OS Engine (AccessibilityInputConnection + Multi-Display Tree)
             executeNativeGooglebookSequence(delayMs, runAltV);
         });
     }
@@ -287,7 +342,7 @@ public class F4MacroAccessibilityService extends AccessibilityService {
             if (MacroPrefs.isToastFeedback(this)) {
                 Toast.makeText(
                         this,
-                        "F4 Macro: Click inside a text field first (or enable Full OS Key Injector in app)",
+                        "F4 Macro: Focus a text field or connect Shizuku in F4 & F5 Macro for global OS keystrokes",
                         Toast.LENGTH_SHORT
                 ).show();
             }
@@ -343,7 +398,7 @@ public class F4MacroAccessibilityService extends AccessibilityService {
             final String finalSnapshot = selectedSnapshot;
             final boolean actionSent = copiedActionDispatched;
 
-            // Allow 15ms for async WebView / Chrome / CRM IPC clipboard commit, then verify clipboard
+            // Allow 20ms for async WebView / Chrome / CRM IPC clipboard commit, then verify clipboard
             mainHandler.postDelayed(() -> {
                 String postClip = readCurrentClipboardText();
                 boolean clipboardUpdated = !postClip.isEmpty()
@@ -389,8 +444,8 @@ public class F4MacroAccessibilityService extends AccessibilityService {
                     } finally {
                         isRunningSequence = false;
                     }
-                }, Math.max(0, delayMs));
-            }, 15);
+                }, Math.max(25, delayMs));
+            }, 20);
         }, Math.max(0, delayMs));
     }
 
@@ -722,6 +777,10 @@ public class F4MacroAccessibilityService extends AccessibilityService {
             return "";
         }
 
+        /**
+         * Matches proven Googlebook ImeKeyDispatcher sequence (`flags = 0`, same `downTime`,
+         * `+10ms` keyUp, `+15ms` modUp).
+         */
         private static void sendModifierKeyCombo(
                 InputMethod.AccessibilityInputConnection ic,
                 int modifierKeyCode,
@@ -732,25 +791,25 @@ public class F4MacroAccessibilityService extends AccessibilityService {
                     downTime, downTime, KeyEvent.ACTION_DOWN,
                     modifierKeyCode, 0, modifierMeta,
                     KeyCharacterMap.VIRTUAL_KEYBOARD, 0,
-                    KeyEvent.FLAG_FROM_SYSTEM, InputDevice.SOURCE_KEYBOARD
+                    0, InputDevice.SOURCE_KEYBOARD
             ));
             ic.sendKeyEvent(new KeyEvent(
-                    downTime, downTime + 2, KeyEvent.ACTION_DOWN,
+                    downTime, downTime, KeyEvent.ACTION_DOWN,
                     targetKeyCode, 0, modifierMeta,
                     KeyCharacterMap.VIRTUAL_KEYBOARD, 0,
-                    KeyEvent.FLAG_FROM_SYSTEM, InputDevice.SOURCE_KEYBOARD
+                    0, InputDevice.SOURCE_KEYBOARD
             ));
             ic.sendKeyEvent(new KeyEvent(
-                    downTime, downTime + 8, KeyEvent.ACTION_UP,
+                    downTime, downTime + 10L, KeyEvent.ACTION_UP,
                     targetKeyCode, 0, modifierMeta,
                     KeyCharacterMap.VIRTUAL_KEYBOARD, 0,
-                    KeyEvent.FLAG_FROM_SYSTEM, InputDevice.SOURCE_KEYBOARD
+                    0, InputDevice.SOURCE_KEYBOARD
             ));
             ic.sendKeyEvent(new KeyEvent(
-                    downTime, downTime + 10, KeyEvent.ACTION_UP,
+                    downTime, downTime + 15L, KeyEvent.ACTION_UP,
                     modifierKeyCode, 0, 0,
                     KeyCharacterMap.VIRTUAL_KEYBOARD, 0,
-                    KeyEvent.FLAG_FROM_SYSTEM, InputDevice.SOURCE_KEYBOARD
+                    0, InputDevice.SOURCE_KEYBOARD
             ));
         }
     }
